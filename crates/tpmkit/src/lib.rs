@@ -1,5 +1,6 @@
 //! A TPM 2.0 protocol library: command and response marshalling, handles, sessions and authorization; no I/O in the core crate
 
+pub mod constants;
 pub mod marshal;
 pub mod secret;
 pub mod transport;
