@@ -678,3 +678,49 @@ Notes K to N in `tpm-keys-readnotes/`. Same caveats as sections 12 and 13.
   handles; the profile has no AIK certificate profile. Its template and policy tables are scrambled in the extraction and
   are checked in the PDF before any value is used. This feeds the Attestation and Certify rows, not the minimal key API.
 
+## 15. Fourth fan-out (2026-12-15): constants, structures, hierarchy rules, command verification
+
+Notes O to R in `tpm-keys-readnotes/` (O also as a 1027-row CSV of constants). Values were read from the PDFs by glyph
+position, never from the damaged text extraction; no page was rendered to an image. **No numeric constant, command code or
+register value is copied into this repository from these notes**: the constants rows of the matrix are built from the
+tables when each is implemented, with the CSV as the cross-check, and a test fails if a value differs from it.
+
+- **Constants (O).** Tables read for Rev 01.38, 01.83 and Version 185: the algorithm identifiers (66 names across the
+  three revisions), the command codes (116, 130 and 141 rows), the ECC curves (9, then 14), the capability categories and the
+  property tags. Only four cells are unsure (wrapped classification cells of four algorithms in 01.38); no value is.
+  **Across revisions no value changes for the same name**; later revisions only add (01.83: more hashes, symmetric and
+  signature modes, curves, the ACT capability and a block of commands; 185: post-quantum and KEM algorithms, further commands
+  including `SignDigest`, more capability categories, one property renamed at the same offset). Two 01.38 command codes are
+  reused by name in 01.83 (the MAC and HMAC commands) and are told apart by a dependency column. Consequence: the constants
+  layer is **additive and revision-tagged**: each constant records the first revision that defines it, unknown values decode
+  as data, and nothing is renamed silently (one algorithm is renamed in 185 with the same value).
+- **Structures (P).** The interface types with their allowed values and the error each returns (handle types return a value
+  error; algorithm types return hash, asymmetric, symmetric, mode, KDF or scheme errors; a bad command tag and a bad curve have
+  their own); PCR selection; the four ticket types and their formulas; clock and time info; the attestation family with the
+  exact field order; the auth command and response structures; sensitive, private, ID-object, NV, context and creation
+  structures. **Three misreads of the text extraction were corrected from the PDF** (the hierarchy-to-proof table was
+  shifted one row; the context handle values; the NV type values). Quirks: attestation clause numbers repeat in 01.38 (cite
+  tables); there is no encrypted-secret structure of the name the text implies, only the union and sized forms; some unions
+  have no selector; an absent integrity value in a private area is absent, not an empty buffer; a digest list must hold two
+  to eight entries; storage-hierarchy signers obfuscate attested counters per key.
+- **Hierarchy, PCR, NV, naming (Q, Part 1).** A Name is the handle for PCRs, permanent values and sessions, the name
+  algorithm followed by the hash of the public area for objects and NV indices, and empty for sequence objects. An NV
+  Name changes when its written flag or a lock bit changes (so the caller recomputes it before every HMAC use, as the Part 1
+  text read earlier says). A qualified name chains from the parent. Creation data and its ticket come from create and
+  create-primary only, not create-loaded, and the ticket is what the creation-certify command checks. A template is
+  copied verbatim into the object except `unique`. Primary objects are vendor-specific, derived objects portable,
+  ordinary objects random. Disabling a hierarchy disables its authValue and its authPolicy. The effects of clear are an exact
+  list. Part 1 contradicts itself in about twelve places (listed in note Q), among them which authorization may clear and what
+  becomes of endorsement-hierarchy objects; those are decided by a simulator, not by choosing a reading.
+- **Command tables verified in the PDF (R).** Of 42 commands checked, 40 match the inventory, one differs in a minor way
+  (the optional marker on the load-external private part sits on the public part instead), and the capability-query table
+  has one blank property cell that was not guessed. The oddities of section 13 are resolved: the "outSymKey" in the rewrap
+  prose is a stale name for the field the tables call the symmetric seed; the policy-password command prints its own code and
+  deliberately extends the digest with the auth-value code, with a note saying why; the expiration rules of the two
+  policy commands agree. A handful of commands print "Auth Handle" for "Auth Index"; the intended index is 1. The flush-context
+  handle is a parameter, not a handle, and its tag is the no-sessions one.
+- **What this closes.** Q1, Q3 (structure layouts, not Part 4 sizes: D11), Q12, the extraction doubts of sections 12 to 14, and
+  the "inferred order" list of notes I and J. **Still open:** Part 1 §23.3, §25, §19.7.7.6, §30; the Part 4 size constants as
+  requirements; errata for the structure tables; the Part 3 error lists per command; the unresolved Part 1 contradictions
+  above; a rendered-page check of any table.
+
