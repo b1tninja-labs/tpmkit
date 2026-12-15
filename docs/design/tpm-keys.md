@@ -64,6 +64,19 @@ Limits, all from the owner steer or the existing invariants:
 - No policy about where a key blob is stored. `tpmkit` hands back bytes; the caller stores them.
 - Attestation of a key's properties is optional and not part of the minimal surface (section 4.8).
 
+### 1.1 Coverage: the key API is a layer, not the limit (owner, 2026-12-15)
+
+The owner's steer is that `tpmkit` supports **all TPM 2.0 capabilities**, not only what the first consumer needs.
+"Narrow" in this document describes the *key API* (the first consumer-driven layer above), not the library. The
+foundation is a **complete typed command layer**: every command in Part 3 gets a builder and a response parser over the
+same marshalling, framing and authorization machinery (sessions, audit, parameter encryption, policy, NV, PCR, hierarchy
+and lockout control, context management, duplication, attestation, capability queries). The key API in section 4 is
+written on top of that layer and adds nothing the layer cannot express; a caller who needs a command the key API does not
+wrap uses the command layer directly. Consequences: the sections of Part 3 marked unread are rows of work, not exclusions;
+coverage is tracked per command in the matrix; and `tpmkit` still mentions no card standard, because completeness is
+about the TPM, not about any consumer. Order of work is unchanged: the key operations are built first because a consumer
+exists, and the rest follow the ladder.
+
 ## 2. Layers
 
 ```

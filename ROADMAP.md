@@ -59,6 +59,7 @@ is partly built, leave the open row's start alone and put the finished slice in 
 | [open] | Certify a created key: the attestation the TPM gives about a key it holds, and the client-side check of it (rung 5) | TCG Part 3 18.2; Part 1 31.2; Part 2 10.12 (unread) | `tests/keys_certify.rs` stub (`#[ignore]`) |
 | [open] | Simulator-backed key tests: create, load, sign, verify with another library, persist, re-open and every error class, against the simulator decision D7 names; each test states its peer (rung 5) | `docs/design/tpm-keys.md` 9; the simulator's documentation (not chosen, not in the corpus) | `tests/keys_sim.rs` stub (`#[ignore]`); moves to `tpmkit-sim` when that crate exists |
 | [open] | No card vocabulary in the core: the source of the `tpmkit` crates contains none of the words that name a smart-card standard, command framing, slot or retry counter (all rungs) | `docs/design/tpm-keys.md` 1; owner steer in `docs/notes/shared-signing-interface.md` 6 | `tests/no_card_words.rs` stub (`#[ignore]`) |
+| [open] | Command coverage: every command of the TPM 2.0 Library Part 3 has a typed builder and response parser, tracked per command, built after the key operations (rungs 5 and later) | TCG Part 3 (outline only; command bodies unread except those cited in `docs/design/tpm-keys.md` 0); owner steer 2026-12-15 | `tests/command_coverage.rs` stub (`#[ignore]`) |
 
 ## Owner decisions, open
 
