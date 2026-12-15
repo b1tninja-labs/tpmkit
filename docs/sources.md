@@ -6,6 +6,8 @@ means a search found it and nothing more was read. Reading is logged in the last
 
 ## Blocker: no TCG specification is served
 
+**Update 2026-12-15: the blocker is lifted.** A `tcg` collection (25 TCG PDFs, pinned by sha256 in `D:\reference\tcg\pins.json`) and ISO/IEC 11889:2015 Parts 1 to 4 were imported by a primarysource session; they appear in `primarysource_collections` after the MCP client restarts, and the PDFs can be read with `pdftotext -raw` until then. The rest of this section is the state on 2026-12-14 and is kept as the record. Readings since are in `docs/notes/` and the read log.
+
 `primarysource_collections` on 2026-12-14 lists 35 served collections: bluetooth, c2sp, can, chm, cimschema, dotnet,
 draft, dwarf, ecma, elf, fido, gm, iana, iec, ieee802, info, iso, itu, man, msdocs, msos, nist, oid, openspecs, plan9,
 posix, rfc, sae, sysvabi, tianocore, truststore, uefi, usb, virtio, w3c. There is no `tcg` collection. Two collections
