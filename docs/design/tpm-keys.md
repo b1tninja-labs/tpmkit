@@ -625,3 +625,56 @@ extraction, checked here against PDF glyph positions where stated, never against
 - **New owner decision D11.** The compile-time ceiling for key, signature and buffer sizes (a fixed upper bound the
   `no_std` types are sized to), and which TCG revision's limits it follows.
 
+## 14. Third fan-out (2026-12-15): processing rules, primitives, interface, OS transports, EK profile
+
+Notes K to N in `tpm-keys-readnotes/`. Same caveats as sections 12 and 13.
+
+- **Startup and failure (K, P1 §11, §12, §39).** `_TPM_Init` is a platform signal, not a command. The first command must be
+  `TPM2_Startup` (or the field-upgrade data command in that mode); anything else is refused with an "initialize" error
+  and the TPM keeps waiting without entering failure mode. A failure-mode TPM answers only a self-test-result query and a
+  capability query (a short list of properties); only a re-init leaves it. After a self-test request, a "testing" error is
+  returned until the tests finish. A "yielded" error means resubmit the same command. The driver therefore needs a
+  startup step, a failure-mode state, and a bounded resubmit rule that never applies to an authorization failure.
+- **Error responses (K, P1 §18, §39.1, with L).** An error response is exactly ten octets: no-sessions tag, size, code; no
+  handle, parameter or session area. A client reads the code first; the response HMAC and `rpHash` exist and are checked
+  only on success, and `rpHash` is checked before response parameters are decrypted (derived from P1 §18.2, 18.6, 18.8,
+  19; Part 1 has no single sentence for the order). Whether the TPM rolls its session nonce after a failed command is not in
+  Part 1 (needs Part 3 and the reference code, `[open]`), so a session that saw a failure is treated as suspect and
+  re-established unless the simulator shows otherwise.
+- **Minimums (K, P1 §41, not resource-management guidance).** A TPM must be able to run a command with three sessions and
+  should support 64 concurrent sessions and two loaded transient objects; the design assumes no more than two loaded keys.
+- **Primitives (L, P2 §4, §5, P3 §1 to 8).** Byte order is stated in P1 §7.1 (the octet at offset 0 is the most
+  significant), not in Part 2; a list count is a 32-bit value; the session-type enumeration skips one value; a session handle
+  type appears in prose but not in the handle-type table. The decoration legend of the Part 3 tables (`+`, `@`, `{NV}`, `{F}`,
+  `{PP}`, `Auth Index`, `Auth Role`) was read from the PDF, which answers the open legend question of section 13. Part 3
+  names the reserved-bits error differently from Part 2; the library follows Part 2's name. Signed-integer encoding is not
+  stated in what was read. The command-code table body was not read; the extraction of it is damaged and **no command code
+  is copied from any extraction**. Where a value in note L was derived by the agent's own arithmetic it is labelled so there
+  and stays out of this repository.
+- **Interface (M, PTP 1.07).** Both FIFO (TIS) and CRB are specified in full: register tables, locality, send, receive,
+  cancel and abort sequences, timeouts, chunked CRB transfer. The NV buffer minimum was verified in the PDF. PTP defers the
+  base address and the memory-based start method to the TCG ACPI specification (not in the corpus), puts locality
+  enforcement on the platform, and says nothing about how an operating system exposes the device to applications. Spec
+  problems found: the CRB data-buffer size in the text disagrees with its register-range table; the CRB interface-version
+  value differs between a table and the normative text (so gate chunking on the capability bit, not on the version); two
+  tables disagree on the interface-ID register width; some offsets in two tables are typos. Errata 4 (the CRB seize path)
+  and 5 (a reserved offset) apply. **Evidence for D6**, from the agent's reading and not decided: a register-level protocol
+  engine behind a caller-supplied memory-access trait is specified completely and needs no I/O of its own, so it fits the
+  core-has-no-I/O rule; discovering the base address, parsing the ACPI table and sharing the device with an OS driver are
+  not specified in PTP and stay out of scope. Not read: interrupts (§6.6), the FIFO locality-usage table (§6.7), the SPI and
+  I2C chapters, PTP 1.06.
+- **OS transports (N).** Linux resource-managed device: **no local source** (the kernel documentation under
+  `D:\reference` holds nothing on the TPM), so write and read semantics, partial reads, non-blocking use, maximum size
+  and handle virtualisation stay `[open]` until the kernel's TPM documentation and driver source, and the TCG access-broker
+  and resource-manager specification, are obtained. Windows TBS: documented in the `msdocs` collection: context create with
+  version-2.0 parameters, submit command, cancel, context close, device info; only locality 0; priority values; a full error
+  table; a too-small output buffer returns an insufficient-buffer error with the required size; a TPM-level failure comes
+  back as TBS success with the TPM response code in the result buffer; the caller must be an administrator. Not
+  documented there: a numeric maximum buffer size, which commands TBS blocks, the version constants and the raw-request
+  field. TBS pages on the TCG log, owner authorization and PPI were not read.
+- **EK Credential Profile 2.7 (N, overview only).** EK creation takes an empty sensitive data field; the low-range
+  templates carry one policy and the high-range templates a policy that ORs it with an NV-held one; there is **no
+  well-known EK authorization value**; the certificate, nonce, template and chain objects live at documented NV
+  handles; the profile has no AIK certificate profile. Its template and policy tables are scrambled in the extraction and
+  are checked in the PDF before any value is used. This feeds the Attestation and Certify rows, not the minimal key API.
+
