@@ -1,0 +1,12 @@
+[package]
+name = "tpmkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A TPM 2.0 protocol library: command and response marshalling, handles, sessions and authorization; no I/O in the core crate"
+readme = "../../README.md"
+publish = false # remove once the name is confirmed free: python -m projecthub shells names --crates tpmkit
+
+[lints]
+workspace = true
