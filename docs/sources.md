@@ -35,6 +35,18 @@ From the Trusted Computing Group (the owner fetches them; none is shipped here):
 7. Optionally, for the platform side: the **TCG PC Client Platform Firmware Profile** and the **TCG EFI Protocol
    Specification** (relevant only to a later boot-measurement sibling, not to this workspace).
 
+Named by a served source (2026-12-15), not read from the documents themselves: the bibliography of `w3c:webauthn-3`
+(a W3C Recommendation of 2026-08-25) names three TCG documents with a revision in the file name. "Trusted Platform
+Module Library, Part 1: Architecture", "Part 2: Structures" and "Part 3: Commands", each as `TPM-Rev-2.0-Part-N-...-01.38.pdf`
+on trustedcomputinggroup.org (entries `TPMv2-Part1`, `TPMv2-Part2`, `TPMv2-Part3`), and "TCG EK Credential Profile for TPM
+Family 2.0" as `TCG-EK-Credential-Profile-V-2.5-R2_published.pdf` (entry `TPMv2-EK-Profile`). Revision 01.38 is what WebAuthn
+cites; it is not thereby the revision this crate targets (ROADMAP D2). The EK Credential Profile is a new item for list
+position 6 or 7: it is not on the list above.
+
+**Named by MS-TPMVSC: none.** `openspecs:MS-TPMVSC` section 1.2.1 (normative references) lists C706, MS-DCOM, MS-DTYP,
+MS-ERREF, MS-RPCE, MS-SPNG, PCSC3, RFC 2119, RFC 4178 and NIST SP 800-67 Rev. 1; section 1.2.2 (informative) is "None."
+It names no TCG document and no TBS reference, so it adds nothing to this list.
+
 Also needed and not from TCG: the Linux kernel's TPM documentation (a `kerneldocs` folder exists under
 `D:\reference`, not served) and Microsoft's TBS documentation (`msdocs_search` of 2026-12-14 found no TBS page; the
 catalog lists what was fetched and TBS is not obviously among it).
@@ -46,20 +58,103 @@ documents and is not assumed here.
 
 | Source | What it is | Used for | Status read |
 |---|---|---|---|
-| RFC 2104 | HMAC (Informational; updated by RFC 6151) | Authorization HMACs, if Part 1 uses plain HMAC | located |
-| NIST FIPS 198-1 | The Keyed-Hash Message Authentication Code | same | located |
-| NIST FIPS 180-4 | Secure Hash Standard (2015-08, final) | Hash algorithms a TPM selects among | located |
-| NIST SP 800-108 Rev. 1 | Key derivation using pseudorandom functions (2024-02, final) | Session key derivation, if Part 1 cites it | located |
-| NIST FIPS 186-5 | Digital Signature Standard (2023-02, final) | ECDSA and signature verification of quotes | located |
-| NIST SP 800-186 | Elliptic curve domain parameters (2023-02) | Curves a TPM names | located |
-| RFC 8017 | PKCS #1 v2.2 (5 verified errata) | RSA signature and encryption schemes | located |
+| RFC 2104 | HMAC (Informational; updated by RFC 6151) | Authorization HMACs, if Part 1 uses plain HMAC | read 2026-12-15 (RFC 2104 section 2; RFC 6151 section 2) |
+| NIST FIPS 198-1 | The Keyed-Hash Message Authentication Code | same | read 2026-12-15 (section 4) |
+| NIST FIPS 180-4 | Secure Hash Standard (2015-08, final) | Hash algorithms a TPM selects among | read 2026-12-15 (section 1 properties table) |
+| NIST SP 800-108 Rev. 1 | Key derivation using pseudorandom functions (2024-02, final) | Session key derivation, if Part 1 cites it | read 2026-12-15 (counter mode, data encoding, key separation) |
+| NIST FIPS 186-5 | Digital Signature Standard (2023-02, final) | ECDSA and signature verification of quotes | read 2026-12-15 (section 1 only) |
+| NIST SP 800-186 | Elliptic curve domain parameters (2023-02) | Curves a TPM names | read 2026-12-15 (P-256 parameters, section 3.2.1.3) |
+| RFC 8017 | PKCS #1 v2.2 (5 verified errata) | RSA signature and encryption schemes | read 2026-12-15 (outline and section 6 only) |
 | NIST SP 800-90A Rev. 1 | Deterministic random bit generators | only if the crate generates nonces itself | located |
 | RFC 9334 | RATS architecture | the attestation model a quote fits in | located |
 | RFC 9684 | YANG data model for CHARRA using TPMs | a worked example of TPM-based attestation | located (title only) |
-| `w3c:webauthn-3` section 8.3 | TPM attestation statement format | what a WebAuthn relying party expects from a TPM | located |
-| `openspecs:MS-TPMVSC` | TPM virtual smart card management (DCOM) | out of scope; named so nobody mistakes it for TBS | located |
+| `w3c:webauthn-3` section 8.3 | TPM attestation statement format | what a WebAuthn relying party expects from a TPM | read 2026-12-15 (8.3, 8.3.1, bibliography) |
+| `openspecs:MS-TPMVSC` | TPM virtual smart card management (DCOM) | out of scope; named so nobody mistakes it for TBS | read 2026-12-15 (outline, 1.2, 1.3, 1.4) |
 
-Nothing in this table is yet read for a decision in the crate; the first rows that depend on them are `[open]`.
+Rows marked `read` were read on 2026-12-15 for what the source itself says (see "Notes from reading"). None of them
+is yet read *for a decision in the crate*: no TCG document says the TPM uses any of them, so the first rows that
+depend on them stay `[open]`. SP 800-90A Rev. 1, RFC 9334 and RFC 9684 remain located only.
+
+## Notes from reading
+
+Read on 2026-12-15 through `primarysource`. **Nothing here says the TPM uses any of these**: no TCG document is
+served, so each "would anchor" line is conditional on a TCG source (Part 1, 2 or 3) naming the primitive. Paraphrased;
+no specification text is held here.
+
+**RFC 2104** (`rfc_read RFC2104§2`, status Informational, updated by RFC 6151). HMAC takes a hash H with block byte
+length B and output length L, and a key K. Keys longer than B are first hashed; shorter ones are zero-padded to B. The
+MAC is H(K^opad, H(K^ipad, text)) with ipad the byte 0x36 and opad the byte 0x5C, each repeated B times. The text
+gives the seven-step procedure and says the minimum recommended key length is L bytes. The examples name MD5 and
+SHA-1 (B=64) only. Would anchor: the "HMAC sessions" row (rung 4), the authorization HMAC, if Part 1 uses plain HMAC.
+
+**RFC 6151** (`rfc_read RFC6151§2`, Informational, updates RFC 1321 and 2104). Says MD5 is no longer acceptable where
+collision resistance is needed, that HMAC-MD5 is not urgently broken but new designs should not use it, and names
+HMAC-SHA256 and AES-CMAC as alternatives. Notes that the effect of the HMAC-MD5 distinguishing attacks on HMAC used as a
+PRF in a KDF "is not well understood". Would anchor: any decision on which hash an HMAC session may select (same row).
+
+**NIST FIPS 198-1** (`nist_read fips198-1§4`). Same construction as RFC 2104 in nine steps, with K0 the key after
+steps 1 to 3 (equal to B bytes; longer keys hashed then zero-padded; shorter keys zero-padded) and MAC = H((K0^opad) ||
+H((K0^ipad) || text)). Parameters and symbols are in 2.3. Would anchor: the HMAC primitive row, as the NIST statement
+of the same function; the choice between the two documents is recorded when Part 1 names one.
+
+**NIST SP 800-108 Rev. 1** (`nist_read sp800-108r1`, lines 346-800; the served copy is `...r1-upd1`, dated 2024-02 in
+`nist_info`, page footers say August 2022; status final). Counter-mode KDF: inputs K_IN, Label, Context, L; h is the PRF
+output bits, r the counter width in bits (1 to 32), n = ceil(L/h) and the process stops with an error if n > 2^r - 1;
+K(i) = PRF(K_IN, [i]_2 || Label || 0x00 || Context || [L]_2), results concatenated and the leftmost L bits kept. The
+spec says the order and length of every field "shall be defined unambiguously" by the KDF specification or the protocol
+using it, and that the 0x00 separator may be replaced by a length indicator or omitted when fields have fixed length.
+Section 6.x on data encoding requires a one-to-one mapping from input information to bit strings, with a fixed field order.
+Key separation: distinct keys come from disjoint segments of one output, and distinct Label/Context strings for separate
+runs under the same K_IN. HMAC keys longer than a hash block are hashed, which can lower strength. Feedback and
+double-pipeline modes and KMAC are also specified (not needed for counter mode). Would anchor: the HMAC-session row
+and the "Parameter encryption" row (rung 5), only if Part 1 names SP 800-108 for the session key or the mask; the encoding
+of Label, Context and [L]_2 (width, byte order, the separator) is exactly what the TCG text must then fix, so a
+test vector must come from Part 1, not from this document.
+
+**NIST FIPS 180-4** (`nist_read fips180-4§1`, Figure 1). Specifies SHA-1, SHA-224, SHA-256, SHA-384, SHA-512,
+SHA-512/224 and SHA-512/256. Block size is 512 bits for SHA-1/224/256 and 1024 bits for the SHA-384/512 family; digest
+sizes are 160, 224, 256, 384, 512, 224, 256 bits in that order. Would anchor: the hash-size and block-size facts any
+HMAC row needs (B and L), and the algorithm-constants row (rung 1) only for the names that TCG's registry maps to these.
+The registry itself is TCG's, not NIST's.
+
+**NIST FIPS 186-5** (`nist_read fips186-5§1`). Approves three signature techniques: RSA (as specified in RFC 8017,
+formerly PKCS #1), ECDSA (specified in the standard; deterministic ECDSA approved via RFC 6979) and EdDSA with
+HashEdDSA (via RFC 8032). DSA is verify-only legacy. Curves for ECDSA and EdDSA are in SP 800-186. Notes the
+algorithms are not quantum-resistant. Only section 1 was read, not the algorithm sections. Would anchor: "Create, load,
+sign and verify" (rung 5) and the quote check (rung 5), if a TCG source names ECDSA or RSA signing.
+
+**NIST SP 800-186** (`nist_read sp800-186:760-830`, the P-256 definition inside section 3.2.1; `C.2.1.1`; `G.1.2`).
+P-256 is a short-Weierstrass curve over GF(p), p = 2^256 - 2^224 + 2^192 + 2^96 - 1, cofactor h = 1, prime order n, a = -3,
+with b, base point G and Seed listed in the standard. The NIST prime curves were generated by the Appendix C.3.1
+procedure from a seed. The numeric b, Gx, Gy are not copied here: read them in the standard when a TPM-side
+curve identifier is mapped to one. Would anchor: the algorithm-constants row (rung 1) for the NIST-curve identifiers, once
+TCG's registry gives the mapping; "Create, load, sign and verify" (rung 5).
+
+**RFC 8017** (`rfc_outline RFC8017`, `rfc_read RFC8017§6`). Names two encryption schemes, RSAES-OAEP (7.1) and
+RSAES-PKCS1-v1_5 (7.2), and two signature schemes with appendix, RSASSA-PSS (8.1) and RSASSA-PKCS1-v1_5 (8.2),
+with encoding methods EMSA-PSS (9.1) and EMSA-PKCS1-v1_5 (9.2). Section 6 advises using one key pair in one scheme
+only and says combined PKCS1-v1_5 encryption and signature use is NOT RECOMMENDED for new applications. Would anchor:
+the same sign row and the algorithm-constants row, for the RSA scheme names, once TCG names them.
+
+**`w3c:webauthn-3` section 8.3** (`w3c_read w3c:webauthn-3§8.3`, W3C Recommendation 2026-08-25; the tool warns webauthn-4
+exists). Defines the `tpm` attestation statement format (type AttCA, version "2.0") whose fields are `alg`, `x5c`
+(AIK certificate then chain), `sig`, `certInfo` and `pubArea`. By reference to TCG documents it says: `sig` is a
+TPMT_SIGNATURE (Part 2 section 11.3.4), `certInfo` a TPMS_ATTEST (Part 2 10.12.8), `pubArea` a TPMT_PUBLIC (Part 2
+12.2.4), the signing procedure is Part 3 section 18.2 with `extraData` set to the hash of attToBeSigned, the attested
+structure is TPMS_CERTIFY_INFO (Part 2 10.12.3), a Name is formed per Part 1 section 16, and the standard attestation
+structure is Part 1 section 31.2. Verification checks `magic` is TPM_GENERATED_VALUE and `type` is TPM_ST_ATTEST_CERTIFY.
+Section 8.3.1 sets AIK certificate requirements (version 3, empty subject, SAN per the EK Credential Profile 3.2.9, an EKU
+containing the OID of tcg-kp-AIKCertificate, basic-constraints CA false). **These section numbers are WebAuthn's
+pointers into TCG revision 01.38, not a reading of TCG text;** they are leads for the import, to be confirmed. Would
+anchor: the "Attestation" row (rung 5), as the consumer's view of a certify result; and "Handle types and names" (name
+formation, Part 1 section 16, as WebAuthn cites it).
+
+**`openspecs:MS-TPMVSC`** (`openspecs_outline`, 1.2.1, 1.2.2, 1.3, 1.4). A DCOM protocol (over RPC) by which a requestor
+creates or destroys virtual smart cards on a target machine; interfaces `ITpmVirtualSmartCardManager`, `...2` (adds PIN
+policy) and `...3` (adds attestation-capable cards). It presents a PC/SC device and says it assumes nothing about the
+implementation behind it. It is a management protocol, not a TPM command interface, not TBS, and carries no TPM command
+or structure definition. Its references name no TCG document (see "Named by MS-TPMVSC: none"). Would anchor: nothing in
+`ROADMAP.md`; its only use is to keep it from being mistaken for the TBS row.
 
 ## Read log
 
@@ -67,3 +162,12 @@ Nothing in this table is yet read for a decision in the crate; the first rows th
 |---|---|---|---|---|
 | 2026-12-14 | `primarysource_collections` | all | scaffolding session | no TCG collection; blocker recorded above |
 | 2026-12-14 | `iso_docs`, `nist_search`, `msdocs_search`, `man_search`, `openspecs_search`, `w3c_search`, `rfc_search` | searches only | scaffolding session | the rows in "Served and applicable" were found; the `rfc_info` and `nist_info` metadata of RFC 2104, 8017, 9334 and FIPS 180-4, 186-5, SP 800-108r1 was read |
+| 2026-12-15 | `rfc_read` RFC 2104 §2; RFC 6151 §2 (`rfc_info` for its status) | 2104 §2; 6151 §2 | Notes-from-reading session | HMAC definition read; §3 to §6 of RFC 2104 not read; RFC 6151 §2.3 tail (lines 200-206) not read |
+| 2026-12-15 | `nist_read` fips198-1 | §4 | Notes-from-reading session | nine-step HMAC read; §2.3 seen only in a search snippet |
+| 2026-12-15 | `nist_read` sp800-108r1 | lines 346-800 (counter, feedback, double-pipeline, KMAC, security, data encoding, key separation, context binding) | Notes-from-reading session | served as the 2022 `-upd1` PDF; section numbers in the tool outline are not usable, line ranges are cited |
+| 2026-12-15 | `nist_read` fips180-4 | §1 (Figure 1) | Notes-from-reading session | only the properties table; the algorithms were not read |
+| 2026-12-15 | `nist_read` fips186-5 | §1 | Notes-from-reading session | scheme list only |
+| 2026-12-15 | `nist_read` sp800-186 | lines 760-830 (P-256 and start of P-384), C.2.1.1; G.1.2 seen in search | Notes-from-reading session | P-256 domain parameter list seen; values not transcribed |
+| 2026-12-15 | `rfc_outline`, `rfc_read` RFC 8017 | outline; §6 | Notes-from-reading session | scheme names only |
+| 2026-12-15 | `w3c_read` w3c:webauthn-3 | §8.3 and §8.3.1; bibliography entries TPMv2-Part1, Part3, EK-Profile | Notes-from-reading session | TCG section numbers recorded are WebAuthn citations, not TCG text |
+| 2026-12-15 | `openspecs_outline`, `openspecs_read` MS-TPMVSC | outline; §1.2.1, 1.2.2, 1.3, 1.4 | Notes-from-reading session | out of scope for the TPM; names no TCG or TBS document |
