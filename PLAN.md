@@ -76,6 +76,7 @@ Out of scope (non-goals):
 | `ctapkit` (plan), `webauthnkit` (plan) | WebAuthn defines a TPM attestation statement format; `webauthnkit` might want TPM-produced material. A later decision, and no arrow today. |
 | `keyproof` (plan) | A plan for proving key possession; its sources and ours may overlap. Not read for this plan. |
 | `attestkit` | An SBOM project. Unrelated despite the word. |
+| `cryptokit` | Scaffolded primitives crate (hashes, HMAC and the rest). A candidate supplier for D4 once it has code; no arrow today. |
 | `asn1core` / `berkit` | EK and AIK certificates are X.509; if `tpmkit` ever reads one it uses a codec from the workspace instead of writing its own. Not in scope of the first rungs. |
 
 ## Later decisions (recorded, not built)

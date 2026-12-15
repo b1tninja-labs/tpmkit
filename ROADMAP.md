@@ -59,8 +59,9 @@ Kept here as prose, not rows.
   as `cardkit` splits `apdu-core` and `apdu-exchange`, is decided when the second part has code.
 - **D4. Who supplies the cryptography.** The authorization HMAC, key derivation and parameter encryption need hashes,
   HMAC and a cipher. Options: a `Crypto` trait the caller implements (core stays dependency-free, caller picks a
-  library); hand-written primitives in the crate (what `rdpkit` did, with a larger audit surface); or an optional
-  feature that pulls a vetted crate. Not decided; the first sessions row is blocked on it.
+  library); hand-written primitives in the crate (what `rdpkit` did, with a larger audit surface); an optional
+  feature that pulls a vetted crate; or the workspace's `cryptokit` (scaffolded 2026-12-12, nothing implemented in it
+  yet, per `PORTFOLIO.md` section 3), which would make `tpmkit` depend on a sibling that does not exist as code. Not decided; the first sessions row is blocked on it.
 - **D5. A shared signing interface** (sign, list keys, attest) with `piv-card`, `ctapkit` and `webauthnkit`. Noted in
   `PLAN.md`; not built, not designed, no arrow in the registry.
 - **D6. TIS/CRB in scope?** User-space access to the platform interface needs physical-memory or port access, which
