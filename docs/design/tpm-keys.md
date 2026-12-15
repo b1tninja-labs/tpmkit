@@ -581,3 +581,47 @@ requirement for a PIN Fail index (P1 §37.2.6.6, the TPM returns a failure if it
 Still open after this pass: the PDF check of response-code and structure layouts (the extraction scrambles tables),
 Part 4's reference constants, the five session ambiguities (settled by simulator, D7), ECC sign+decrypt, the
 certify-versus-external-object conflict, `TPM2_SignDigest`'s own text (not read), and the PC Client Platform TPM Profile.
+
+## 13. Second fan-out (2026-12-15): verification, constants, SignDigest, command inventory
+
+Notes G to J in `tpm-keys-readnotes/` (shared notes folder). Same caveat as section 12: paraphrase of text from a damaged
+extraction, checked here against PDF glyph positions where stated, never against a rendered page image.
+
+- **Layouts verified (G).** The response-code values and bases named in note A, and the field order of the public-area,
+  signature, scheme and ECC-point structures named in notes A and B, **match the PDF** in Rev 01.38; Rev 01.83 is
+  identical and Version 185 keeps the order. The extraction misreads some rows even with `-layout`, so any value is read
+  from glyph coordinates, not from the dump. Version 185 changes the union used for RSA scheme details and adds EdDSA and
+  ML-DSA members. **Later revisions add `TPMA_OBJECT` bits (firmware-limited, SVN-limited, x509 sign) and new response
+  codes**, so a reserved-bit mask or an error table built from 01.38 would wrongly reject objects or misclassify codes
+  from a later TPM. Consequence for the design: attribute and error decoding are revision-parameterised (D2), and
+  unknown bits and codes are carried as data, never refused.
+- **Size constants (H).** Part 4's `Implementation.h` values are one vendor build, not requirements; Part 2 requires
+  only "at least" figures for a few buffers; the PC client interface specification (PTP 1.07) requires an RSA size the
+  reference build does not offer and lists no command or response size. Hence 2.2 stands: capacities come from the
+  capability query, and the library's compile-time ceiling is **our own choice (D11)**, recorded with the source of each
+  number. PTP's NV buffer minimum and per-curve mandatory/optional table were garbled and need the PDF.
+- **`TPM2_SignDigest` (H, Version 185).** Same key authorization as `TPM2_Sign`; takes a context, a digest and the
+  validation ticket; drops the call-time scheme (the key's scheme governs); no HMAC, no EdDSA; a key with the x509 sign
+  attribute cannot use `TPM2_Sign`. Part 0 deprecates `TPM2_Sign` and `TPM2_VerifySignature` in Version 185. The `sign`
+  operation of 4.7 therefore chooses the command from the TPM's reported revision and treats a key whose scheme is NULL
+  as not usable with `SignDigest` (agent inference, unconfirmed: simulator).
+- **ECC sign+decrypt (H).** Allowed only for an unrestricted key; deprecated in Version 185; the ECC parameter table does
+  not name the scheme for that case. Separate keys remain the default (section 12, Q2).
+- **Certify (H).** Not a contradiction: P3 §18.2 names Load and CreatePrimary as ways to get a certifiable object and
+  does not mention `TPM2_LoadExternal`; P1 §29.4 says an externally loaded object may be used in any command valid for
+  its type, certification included. Later revisions repeat both unchanged. Settled by a simulator test, not by reading.
+- **Command inventory (I, J).** 114 rows for Part 3 clauses 9 to 32 (37 plus 77; three hash indications without tables
+  are excluded), each with handles and their authorization index and role, key parameters, response, session constraints
+  and the response codes **named in prose** (the reference code that would give full return lists is not in the text).
+  Marked optional or conditionally supported: `TPM2_ZGen_2Phase`, `TPM2_FirmwareRead`, four NV commands (increment,
+  set bits, extend, undefine-special); vendor-dependent: `TPM2_SetAlgorithmSet`, `TPM2_GetTestResult` output, the field
+  upgrade format; deprecated in 01.38 text: `TPM2_EncryptDecrypt` (use `EncryptDecrypt2`). The inventory is the work list of
+  the "Command coverage" row; it is **not copied into this repository** because invariant 4 keeps specification text out,
+  and the command tables are re-read from the document when each command is built.
+  Source-text oddities recorded, not resolved: Rewrap's description and response table name its output differently;
+  PolicyPassword is printed as extending with the AuthValue command code; two NV initialisation names differ; the
+  PolicySigned/PolicySecret `expiration` description disagrees with the ticket rule in P3 §23.2.5. Parameter order was
+  inferred from interleaved columns for a dozen commands (list in notes I and J) and is verified in the PDF when built.
+- **New owner decision D11.** The compile-time ceiling for key, signature and buffer sizes (a fixed upper bound the
+  `no_std` types are sized to), and which TCG revision's limits it follows.
+
