@@ -38,8 +38,8 @@ is partly built, leave the open row's start alone and put the finished slice in 
 | [open] | Parameter encryption and decryption through a session, both directions (rung 5) | TCG TPM 2.0 Library Part 1 (unread, not served) | `tests/param_encryption.rs` stub (`#[ignore]`) |
 | [open] | Create, load, sign and verify with a key the TPM holds, for the algorithms the first target needs (rung 5) | TCG TPM 2.0 Library Part 3 (unread); FIPS 186-5; RFC 8017 (located, not read) | `tests/sign.rs` stub (`#[ignore]`) |
 | [open] | Attestation: a quote over selected registers and the structure the caller verifies; the check of the quote on the client side (rung 5) | TCG TPM 2.0 Library Parts 2 and 3 (unread); RFC 9334; `w3c:webauthn-3` 8.3 (located, not read) | `tests/quote.rs` stub (`#[ignore]`) |
-| [open] | `tpmkit-sim`: a transport over a simulator's socket, with the framing the simulator's own documentation states (rung 3) | the simulator's documentation (not chosen; not in the corpus) | `tpmkit-sim` `tests/` stub, crate not yet created |
-| [open] | `tpmkit-tpmrm`: a transport over the Linux resource-managed character device; behaviour of partial reads and writes taken from the kernel documentation (rung 6) | Linux kernel TPM documentation (not served; none local, checked 2026-12-15, `docs/design/tpm-keys.md` 14) | `tpmkit-tpmrm` `tests/` stub, crate not yet created |
+| [open] | `tpmkit-sim`: a transport over a simulator's socket, with the framing the simulator's own documentation states (rung 3) | the simulator's documentation (not chosen; a survey and recommendation are in `docs/design/tpm-keys.md` 16, unverified) | `tpmkit-sim` `tests/` stub, crate not yet created |
+| [open] | `tpmkit-tpmrm`: a transport over the Linux resource-managed character device; behaviour of partial reads and writes taken from the kernel documentation (rung 6) | Linux kernel TPM documentation (not served; none local; driver-source behaviour and the TCG access-broker specification read 2026-12-16, mirror-level and UNVERIFIED, `docs/design/tpm-keys.md` 16) | `tpmkit-tpmrm` `tests/` stub, crate not yet created |
 | [open] | `tpmkit-tbs`: a transport over Windows TBS; the call sequence and the error mapping taken from Microsoft's documentation (rung 6) | Microsoft TBS documentation: found in `msdocs` 2026-12-15 (call sequence, errors, locality 0 only, administrator); numeric limits and blocked commands not documented (`docs/design/tpm-keys.md` 14) | `tpmkit-tbs` `tests/` stub, crate not yet created |
 | [open] | `tpmkit-tis`: a transport over the platform register interface, if decision D6 keeps it in scope; the register protocol taken from the interface specification (rung 6) | TCG PC Client Platform TPM Profile 1.07, TIS and CRB: read 2026-12-15, register protocols fully specified, base address and start method deferred to the TCG ACPI specification (not in the corpus); owner decision D6 | `tpmkit-tis` `tests/` stub, crate not yet created |
 | [open] | Secrets are redacted: authorization values, session keys and seeds print as redacted in `Debug`, `Display` and every error (all rungs) | PLAN.md, "Scope", non-goals | `tests/redaction.rs` stub (`#[ignore]`) |
@@ -95,6 +95,8 @@ Kept here as prose, not rows.
   or none. Decide after reading the interface document.
 - **D7. Test peers.** Which simulator, and whether a hardware TPM is ever part of CI. A test against a simulator is
   never reported as a result about hardware.
+  Survey 2026-12-16 (recommendation only, unverified): the TCG reference simulator as an external process, swtpm as an optional
+  Linux second peer; `docs/design/tpm-keys.md` 16.
   Sharpened 2026-12-15 by `docs/design/tpm-keys.md` section 9: the wanted properties are a socket or in-process
   interface `tpmkit-sim` can frame from its own documentation, resettable state (to provoke a seed change), settable
   dictionary-attack parameters (to test lockout) and a fetchable CI build; none is chosen here.
