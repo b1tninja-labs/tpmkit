@@ -15,6 +15,7 @@
 //!
 //! Errors carry lengths, counts and limits, never input bytes.
 
+use alloc::vec::Vec;
 use core::fmt;
 
 /// An inclusive range a size or count must fall in. Both ends are supplied by the caller.
@@ -132,6 +133,7 @@ impl fmt::Display for MarshalError {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::error::Error for MarshalError {}
 
 /// A cursor over input octets. Every read is bounds checked and advances only on success.

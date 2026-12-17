@@ -15,9 +15,9 @@
 //! The trait knows nothing about what the bytes mean: framing, command codes and response codes
 //! belong to marshalling, which is blocked on the TCG specification (`docs/sources.md`).
 
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::fmt;
-use std::collections::VecDeque;
-use std::vec::Vec;
 
 /// One exchange of a command buffer for a response buffer.
 pub trait Transport {
@@ -75,6 +75,7 @@ impl fmt::Display for TransportError {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::error::Error for TransportError {}
 
 /// An in-memory transport for tests: replays queued replies in order and records every command.

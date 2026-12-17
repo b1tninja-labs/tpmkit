@@ -1,4 +1,12 @@
 //! A TPM 2.0 protocol library: command and response marshalling, handles, sessions and authorization; no I/O in the core crate
+//!
+//! `no_std` with `alloc`; the default `std` feature only adds `std::error::Error` impls (owner decision D2).
+
+#![no_std]
+
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 pub mod constants;
 pub mod framing;

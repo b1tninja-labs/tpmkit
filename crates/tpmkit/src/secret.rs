@@ -3,7 +3,7 @@
 //! # What the wipe does and does not do
 //!
 //! `unsafe` is forbidden in this workspace and there are no dependencies, so the wipe is a plain
-//! overwrite with zeros followed by [`core::hint::black_box`] to discourage the optimizer from
+//! overwrite with zeros followed by a compiler fence and [`core::hint::black_box`] to discourage the optimizer from
 //! removing it as a dead store. That is best effort, not a guarantee:
 //!
 //! * Moving a value, or growing a [`SecretBytes`], leaves copies the type cannot reach.
@@ -11,7 +11,7 @@
 //! * Nothing here locks memory, so the OS may have paged it out.
 //! * [`Secret::expose`] hands out a reference; anything copied from it is the caller's to wipe.
 //!
-//! A hardened wipe needs volatile writes (`unsafe`) or a vetted crate; that is an owner decision.
+//! A hardened wipe needs volatile writes (`unsafe`) or a vetted crate; decision D8 (2026-12-17) keeps this in-tree overwrite.
 
 use core::fmt;
 
@@ -19,6 +19,7 @@ fn wipe(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {
         *b = 0;
     }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     core::hint::black_box(&*bytes);
 }
 
@@ -63,12 +64,12 @@ impl<const N: usize> fmt::Display for Secret<N> {
 }
 
 /// A variable-length secret.
-pub struct SecretBytes(std::vec::Vec<u8>);
+pub struct SecretBytes(alloc::vec::Vec<u8>);
 
 impl SecretBytes {
     /// Take ownership of `bytes`.
     #[must_use]
-    pub fn new(bytes: impl Into<std::vec::Vec<u8>>) -> Self {
+    pub fn new(bytes: impl Into<alloc::vec::Vec<u8>>) -> Self {
         Self(bytes.into())
     }
 

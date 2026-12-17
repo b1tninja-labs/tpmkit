@@ -8,5 +8,9 @@ description = "A TPM 2.0 protocol library: command and response marshalling, han
 readme = "../../README.md"
 publish = false # remove once the name is confirmed free: python -m projecthub shells names --crates tpmkit
 
+[features]
+default = ["std"]
+std = []
+
 [lints]
 workspace = true

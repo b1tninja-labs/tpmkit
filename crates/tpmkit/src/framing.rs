@@ -29,6 +29,8 @@
 //! Errors carry sizes, counts and limits, never input bytes. The `Debug` of a view does not print the parameters or an
 //! authorization value, only their lengths.
 
+use alloc::format;
+use alloc::vec::Vec;
 use core::fmt;
 
 use crate::constants::{CommandCode, ResponseCode};
@@ -193,6 +195,7 @@ impl fmt::Display for FramingError {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::error::Error for FramingError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
