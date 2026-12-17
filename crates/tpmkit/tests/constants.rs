@@ -1,13 +1,17 @@
 //! ROADMAP row "Algorithm, command and response-code constants" (Rev 01.38 only).
 //!
 //! `tests/data/constants-01.38.csv` holds name, value, table and clause of every row the constants were built from
-//! (read from the Rev 01.38 PDF, the shared cross-check CSV's `r138` rows). Every test here compares the crate against
-//! that file, so a changed value in `src/constants.rs` fails. Response-code vectors are constructed from the bit layout
+//! (read from the Rev 01.38 PDF: the shared cross-check CSV's `r138` rows for the first slice, Part 2 Tables 6, 7, 16 to
+//! 21, 25, 27 and 28 for the second). Every test here compares the crate against that file, so a changed value in
+//! `src/constants.rs` fails. `src/constants.rs` is generated from that file: `python tools/gen_constants.py` rewrites it
+//! and `python tools/gen_constants.py --check` fails when the two disagree (it needs Python and rustfmt, so it is not a
+//! test here; the table tests below are the check that needs neither). Response-code vectors are constructed from the bit layout
 //! in `docs/notes/verify-flagged-items.md` section 2 and are labelled so.
 
 use tpmkit::constants::{
-    Alg, AlgDependency, AlgKinds, AlgStatus, Capability, CommandCode, EccCurve, PcrProperty,
-    Property, ResponseClass, ResponseCode,
+    Alg, AlgDependency, AlgKinds, AlgStatus, Capability, ClockAdjust, CommandCode, EaOperand,
+    EccCurve, HandleType, PcrProperty, PermanentHandle, PlatformSpecific, Property, ResponseClass,
+    ResponseCode, ResponseModifier, SessionType, StartupType, StructureTag, spec,
 };
 
 const CSV: &str = include_str!("data/constants-01.38.csv");
@@ -28,8 +32,8 @@ fn rows(table: &str) -> Vec<(&'static str, &'static str, &'static str)> {
         .collect()
 }
 
-fn hex(text: &str) -> u64 {
-    u64::from_str_radix(
+fn hex(text: &str) -> i64 {
+    i64::from_str_radix(
         text.strip_prefix("0x")
             .unwrap_or_else(|| panic!("not hex: {text}")),
         16,
@@ -37,8 +41,25 @@ fn hex(text: &str) -> u64 {
     .unwrap()
 }
 
+/// `BASE + n` operands: decimal (property tags) or hex (response codes).
+fn operand(text: &str) -> i64 {
+    match text.strip_prefix("0x") {
+        Some(h) => i64::from_str_radix(h, 16).unwrap(),
+        None => text.parse().unwrap(),
+    }
+}
+
+/// A response-code base (`RC_VER1`, `RC_FMT1`, `RC_WARN`) as its own row of Part 2 Table 16 gives it.
+fn rc_base(name: &str) -> i64 {
+    let (_, text, _) = rows("TPM_RC")
+        .into_iter()
+        .find(|(n, _, _)| *n == name)
+        .expect("base row");
+    hex(text)
+}
+
 /// A property-tag group base (`PT_FIXED`, `PT_VAR`) as its own CSV row gives it, `PT_GROUP * n = 0x..`.
-fn pt_base(name: &str) -> u64 {
+fn pt_base(name: &str) -> i64 {
     let (_, text, _) = rows("TPM_PT_BASE")
         .into_iter()
         .find(|(n, _, _)| *n == name)
@@ -46,27 +67,50 @@ fn pt_base(name: &str) -> u64 {
     hex(text.split_once('=').unwrap().1.trim())
 }
 
-/// The numeric value of a CSV value cell: plain hex, `A + n = 0x..` (the sum is checked too), or `CC_VEND+0x..`.
-fn value(text: &str) -> u64 {
+/// The numeric value of a CSV value cell: plain hex, a decimal (`138`, `-3`), `A + n = 0x..` (the sum is checked too),
+/// or `CC_VEND+0x..`.
+fn value(text: &str) -> i64 {
     if let Some((sum, result)) = text.split_once('=') {
         let result = hex(result.trim());
         let (base, n) = sum.split_once('+').unwrap();
-        let base = pt_base(base.trim());
-        assert_eq!(base + n.trim().parse::<u64>().unwrap(), result, "{text}");
+        let base = base.trim();
+        let base = if base.starts_with("RC_") {
+            rc_base(base)
+        } else {
+            pt_base(base)
+        };
+        assert_eq!(base + operand(n.trim()), result, "{text}");
         result
     } else if let Some(offset) = text.strip_prefix("CC_VEND+") {
         0x2000_0000 + hex(offset)
-    } else {
+    } else if text.starts_with("0x") {
         hex(text)
+    } else {
+        text.parse()
+            .unwrap_or_else(|_| panic!("not a number: {text}"))
     }
 }
 
 /// Every CSV row of `table` is, in order, a row of `all`, with the same name and value; nothing extra in `all`.
+/// `name()` is the first row that is not a `_FIRST` or `_LAST` sentinel.
 fn assert_table(
     table: &str,
     expected_rows: usize,
-    all: &[(u64, &'static str)],
-    lookup: impl Fn(u64) -> Option<&'static str>,
+    all: &[(i64, &'static str)],
+    lookup: impl Fn(i64) -> Option<&'static str>,
+) {
+    assert_table_named(table, expected_rows, all, lookup, |n| {
+        !n.ends_with("_FIRST") && !n.ends_with("_LAST")
+    });
+}
+
+/// As [`assert_table`], with the rule for which rows can be the name of their value.
+fn assert_table_named(
+    table: &str,
+    expected_rows: usize,
+    all: &[(i64, &'static str)],
+    lookup: impl Fn(i64) -> Option<&'static str>,
+    is_name: impl Fn(&str) -> bool,
 ) {
     let csv = rows(table);
     assert_eq!(csv.len(), expected_rows, "{table}: row count in the CSV");
@@ -79,12 +123,12 @@ fn assert_table(
         assert_eq!(n, name, "{table}: name order");
         assert_eq!(*v, value(text), "{table}: value of {name}");
     }
-    // name() is the first non-sentinel row carrying the value; None for sentinel-only values.
+    // name() is the first row that can name its value carrying the value; None for values only others carry.
     for (name, text, _) in &csv {
         let v = value(text);
         let first = csv
             .iter()
-            .find(|(n, t, _)| value(t) == v && !n.ends_with("_FIRST") && !n.ends_with("_LAST"))
+            .find(|(n, t, _)| value(t) == v && is_name(n))
             .map(|(n, _, _)| *n);
         assert_eq!(lookup(v), first, "{table}: name() of {name}");
     }
@@ -92,7 +136,7 @@ fn assert_table(
 
 #[test]
 fn algorithm_ids_equal_the_table() {
-    let all: Vec<(u64, &str)> = Alg::ALL.iter().map(|(a, n)| (u64::from(a.0), *n)).collect();
+    let all: Vec<(i64, &str)> = Alg::ALL.iter().map(|(a, n)| (i64::from(a.0), *n)).collect();
     assert_table("TPM_ALG_ID", 36, &all, |v| {
         Alg(u16::try_from(v).unwrap()).name()
     });
@@ -100,9 +144,9 @@ fn algorithm_ids_equal_the_table() {
 
 #[test]
 fn ecc_curves_equal_the_table() {
-    let all: Vec<(u64, &str)> = EccCurve::ALL
+    let all: Vec<(i64, &str)> = EccCurve::ALL
         .iter()
-        .map(|(a, n)| (u64::from(a.0), *n))
+        .map(|(a, n)| (i64::from(a.0), *n))
         .collect();
     assert_table("TPM_ECC_CURVE", 9, &all, |v| {
         EccCurve(u16::try_from(v).unwrap()).name()
@@ -111,9 +155,9 @@ fn ecc_curves_equal_the_table() {
 
 #[test]
 fn command_codes_equal_the_table() {
-    let all: Vec<(u64, &str)> = CommandCode::ALL
+    let all: Vec<(i64, &str)> = CommandCode::ALL
         .iter()
-        .map(|(a, n)| (u64::from(a.0), *n))
+        .map(|(a, n)| (i64::from(a.0), *n))
         .collect();
     assert_table("TPM_CC", 116, &all, |v| {
         CommandCode(u32::try_from(v).unwrap()).name()
@@ -122,9 +166,9 @@ fn command_codes_equal_the_table() {
 
 #[test]
 fn capabilities_equal_the_table() {
-    let all: Vec<(u64, &str)> = Capability::ALL
+    let all: Vec<(i64, &str)> = Capability::ALL
         .iter()
-        .map(|(a, n)| (u64::from(a.0), *n))
+        .map(|(a, n)| (i64::from(a.0), *n))
         .collect();
     assert_table("TPM_CAP", 13, &all, |v| {
         Capability(u32::try_from(v).unwrap()).name()
@@ -133,9 +177,9 @@ fn capabilities_equal_the_table() {
 
 #[test]
 fn property_tags_equal_the_table() {
-    let all: Vec<(u64, &str)> = Property::ALL
+    let all: Vec<(i64, &str)> = Property::ALL
         .iter()
-        .map(|(a, n)| (u64::from(a.0), *n))
+        .map(|(a, n)| (i64::from(a.0), *n))
         .collect();
     assert_table("TPM_PT", 69, &all, |v| {
         Property(u32::try_from(v).unwrap()).name()
@@ -144,9 +188,9 @@ fn property_tags_equal_the_table() {
 
 #[test]
 fn pcr_property_tags_equal_the_table() {
-    let all: Vec<(u64, &str)> = PcrProperty::ALL
+    let all: Vec<(i64, &str)> = PcrProperty::ALL
         .iter()
-        .map(|(a, n)| (u64::from(a.0), *n))
+        .map(|(a, n)| (i64::from(a.0), *n))
         .collect();
     assert_table("TPM_PT_PCR", 17, &all, |v| {
         PcrProperty(u32::try_from(v).unwrap()).name()
@@ -193,7 +237,10 @@ fn csv_rows_carry_a_clause_and_no_duplicates() {
     for line in CSV.lines().skip(1) {
         let f: Vec<&str> = line.split(',').collect();
         assert!(seen.insert((f[0], f[2])), "duplicate row {line}");
-        assert!(f[3].starts_with("6."), "clause {line}");
+        assert!(
+            f[3].starts_with("6.") || f[3].starts_with("7."),
+            "clause {line}"
+        );
     }
 }
 
@@ -400,4 +447,285 @@ fn response_codes_not_covered_are_data() {
         format!("{:?}", ResponseCode(0x105)),
         "ResponseCode(0x00000105: Error { code: 5 })"
     );
+}
+
+// Second slice: Part 2 Tables 6, 7, 16 to 21, 25, 27 and 28.
+
+macro_rules! table_test {
+    ($name:ident, $table:literal, $rows:literal, $ty:ident, $raw:ty) => {
+        #[test]
+        fn $name() {
+            let all: Vec<(i64, &str)> =
+                $ty::ALL.iter().map(|(a, n)| (i64::from(a.0), *n)).collect();
+            assert_table($table, $rows, &all, |v| {
+                $ty(<$raw>::try_from(v).unwrap()).name()
+            });
+        }
+    };
+}
+
+table_test!(
+    clock_adjustments_equal_the_table,
+    "TPM_CLOCK_ADJUST",
+    7,
+    ClockAdjust,
+    i8
+);
+table_test!(ea_operands_equal_the_table, "TPM_EO", 12, EaOperand, u16);
+table_test!(
+    structure_tags_equal_the_table,
+    "TPM_ST",
+    17,
+    StructureTag,
+    u16
+);
+table_test!(startup_types_equal_the_table, "TPM_SU", 2, StartupType, u16);
+table_test!(session_types_equal_the_table, "TPM_SE", 3, SessionType, u8);
+table_test!(
+    platform_values_equal_the_table,
+    "TPM_PS",
+    16,
+    PlatformSpecific,
+    u32
+);
+table_test!(handle_types_equal_the_table, "TPM_HT", 9, HandleType, u8);
+table_test!(
+    permanent_handles_equal_the_table,
+    "TPM_RH",
+    18,
+    PermanentHandle,
+    u32
+);
+table_test!(
+    response_modifiers_equal_the_table,
+    "TPM_RC_ADD",
+    19,
+    ResponseModifier,
+    u32
+);
+
+#[test]
+fn response_codes_equal_the_table() {
+    let all: Vec<(i64, &str)> = ResponseCode::ALL
+        .iter()
+        .map(|(a, n)| (i64::from(a.0), *n))
+        .collect();
+    // The bases and the bound are rows of the table but not names of a code.
+    assert_table_named(
+        "TPM_RC",
+        102,
+        &all,
+        |v| ResponseCode(u32::try_from(v).unwrap()).name(),
+        |n| n.starts_with("TPM_RC_"),
+    );
+    assert_eq!(ResponseCode(0x100).name(), Some("TPM_RC_INITIALIZE"));
+    assert_eq!(ResponseCode(0x080).name(), None); // RC_FMT1 is a base
+    assert_eq!(ResponseCode(0x900).name(), None); // RC_WARN is a base
+    assert_eq!(ResponseCode(0x17F).name(), None); // RC_MAX_FM0 is a bound
+}
+
+#[test]
+fn every_response_code_row_decodes_as_its_group() {
+    // Part 2 Table 15: the groups the table's own base values put each row in, against the decode rules.
+    for (name, text, _) in rows("TPM_RC") {
+        let v = value(text);
+        let code = ResponseCode(u32::try_from(v).unwrap());
+        let low = u8::try_from(v & 0x7F).unwrap();
+        match text.split(' ').next().unwrap() {
+            "RC_VER1" => assert_eq!(code.decode(), ResponseClass::Error { code: low }, "{name}"),
+            "RC_WARN" => assert_eq!(
+                code.decode(),
+                ResponseClass::Warning { code: low },
+                "{name}"
+            ),
+            "RC_FMT1" => assert_eq!(
+                code.decode(),
+                ResponseClass::Handle {
+                    code: low,
+                    number: 0
+                },
+                "{name}"
+            ),
+            _ => {} // the plain rows: SUCCESS, BAD_TAG and the bases themselves
+        }
+    }
+    assert_eq!(ResponseCode(0x01E).decode(), ResponseClass::Tpm12); // TPM_RC_BAD_TAG
+    assert_eq!(ResponseCode::BAD_TAG.decode(), ResponseClass::Tpm12);
+    assert_eq!(ResponseCode::SUCCESS.decode(), ResponseClass::Success);
+    assert_eq!(
+        ResponseCode::RC_VER1.decode(),
+        ResponseClass::Error { code: 0 }
+    );
+}
+
+#[test]
+fn response_modifiers_compose_with_format_one_codes() {
+    // Part 2 6.6.2 NOTE 1: TPM_RC_VALUE with parameter 1 of TPM2_Startup is 0x080 + 0x004 + 0x140 = 0x1C4.
+    let rc = ResponseCode(ResponseCode::VALUE.0 + ResponseModifier::P.0 + ResponseModifier::N1.0);
+    assert_eq!(rc.raw(), 0x1C4);
+    assert_eq!(rc.decode(), ResponseClass::Parameter { code: 4, number: 1 });
+    assert_eq!(rc.name(), None);
+    assert_eq!(rc.base_name(), Some("TPM_RC_VALUE"));
+    // A handle error: N = 1 to 7 on the second handle; a session error: bit 11 plus the number.
+    let handle = ResponseCode(ResponseCode::HANDLE.0 + ResponseModifier::N2.0);
+    assert_eq!(
+        handle.decode(),
+        ResponseClass::Handle {
+            code: 0x0B,
+            number: 2
+        }
+    );
+    assert_eq!(handle.base_name(), Some("TPM_RC_HANDLE"));
+    let session =
+        ResponseCode(ResponseCode::BAD_AUTH.0 + ResponseModifier::S.0 + ResponseModifier::N1.0);
+    assert_eq!(
+        session.decode(),
+        ResponseClass::Session {
+            code: 0x22,
+            number: 1
+        }
+    );
+    assert_eq!(session.base_name(), Some("TPM_RC_BAD_AUTH"));
+    // Table 16: the groups of a warning and of a plain error name themselves.
+    assert_eq!(ResponseCode::LOCKOUT.base_name(), Some("TPM_RC_LOCKOUT"));
+    assert_eq!(ResponseCode::FAILURE.name(), Some("TPM_RC_FAILURE"));
+    assert_eq!(ResponseCode(0x0DEA).base_name(), None);
+    // The number mask picks N out of a code.
+    assert_eq!(
+        rc.raw() & ResponseModifier::N_MASK.0,
+        ResponseModifier::N1.0
+    );
+    // Every format-one row names itself under each parameter number.
+    for (name, text, _) in rows("TPM_RC") {
+        if text.starts_with("RC_FMT1 +") {
+            for n in 1..=15u32 {
+                let with_p = ResponseCode(u32::try_from(value(text)).unwrap() | 0x040 | (n << 8));
+                // Only the codes whose number fits in bits 5:0 once P is added are parameter errors.
+                if value(text) & 0x040 == 0 {
+                    assert_eq!(with_p.base_name(), Some(name), "{name} parameter {n}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn response_code_spot_values() {
+    // The table cells for a few rows, as read from the PDF, independent of the CSV parser.
+    assert_eq!(ResponseCode::SUCCESS.0, 0x000);
+    assert_eq!(ResponseCode::BAD_TAG.0, 0x01E);
+    assert_eq!(ResponseCode::INITIALIZE.0, 0x100);
+    assert_eq!(ResponseCode::FAILURE.0, 0x101);
+    assert_eq!(ResponseCode::VALUE.0, 0x084);
+    assert_eq!(ResponseCode::HANDLE.0, 0x08B);
+    assert_eq!(ResponseCode::AUTH_FAIL.0, 0x08E);
+    assert_eq!(ResponseCode::ECC_POINT.0, 0x0A7);
+    assert_eq!(ResponseCode::CONTEXT_GAP.0, 0x901);
+    assert_eq!(ResponseCode::LOCKOUT.0, 0x921);
+    assert_eq!(ResponseCode::NOT_USED.0, 0x97F);
+    assert_eq!(
+        (ResponseModifier::P.0, ResponseModifier::S.0),
+        (0x040, 0x800)
+    );
+    assert_eq!(ResponseModifier::F.0, 0xF00);
+}
+
+#[test]
+fn structure_tags_follow_the_rules_of_6_9() {
+    // 6.9: tags have the most significant bit set so they cannot overlap TPM_ALG_ID, with one exception.
+    for (tag, name) in StructureTag::ALL {
+        if *name == "TPM_ST_RSP_COMMAND" {
+            assert_eq!(tag.0, 0x00C4);
+        } else {
+            assert!(tag.0 & 0x8000 != 0, "{name}");
+        }
+    }
+    assert_eq!(StructureTag::NO_SESSIONS.0, 0x8001);
+    assert_eq!(StructureTag::SESSIONS.0, 0x8002);
+    assert_eq!(StructureTag::ATTEST_CERTIFY.0, 0x8017);
+    assert_eq!(StructureTag::ATTEST_QUOTE.0, 0x8018);
+    assert_eq!(StructureTag::FU_MANIFEST.0, 0x8029);
+    // The reserved rows (0x8003, 0x8004, 0x801B) are not named, and stay data.
+    for reserved in [0x8003, 0x8004, 0x801B] {
+        assert_eq!(StructureTag(reserved).name(), None);
+    }
+}
+
+#[test]
+fn handle_types_and_permanent_handles_agree() {
+    // Table 28's handles all sit in the permanent range of Table 27 (most significant octet 0x40).
+    for (h, name) in PermanentHandle::ALL {
+        assert_eq!(h.0 >> 24, u32::from(HandleType::PERMANENT.0), "{name}");
+    }
+    assert_eq!(HandleType::TRANSIENT.0, 0x80);
+    assert_eq!(HandleType::PERSISTENT.0, 0x81);
+    assert_eq!(HandleType::LOADED_SESSION, HandleType::HMAC_SESSION);
+    assert_eq!(HandleType::SAVED_SESSION, HandleType::POLICY_SESSION);
+    assert_eq!(HandleType::HMAC_SESSION.name(), Some("TPM_HT_HMAC_SESSION"));
+    assert_eq!(PermanentHandle::OWNER.0, 0x4000_0001);
+    assert_eq!(PermanentHandle::NULL.0, 0x4000_0007);
+    assert_eq!(PermanentHandle::RS_PW.0, 0x4000_0009);
+    assert_eq!(PermanentHandle::LOCKOUT.0, 0x4000_000A);
+    assert_eq!(PermanentHandle::ENDORSEMENT.0, 0x4000_000B);
+    assert_eq!(PermanentHandle::PLATFORM.0, 0x4000_000C);
+    assert_eq!(PermanentHandle::AUTH_FF.0, 0x4000_010F);
+    // FIRST and SRK share a value, and so do LAST and AUTH_FF; sentinels are not names.
+    assert_eq!(PermanentHandle::FIRST, PermanentHandle::SRK);
+    assert_eq!(PermanentHandle::FIRST.name(), Some("TPM_RH_SRK"));
+    assert_eq!(PermanentHandle::LAST.name(), Some("TPM_RH_AUTH_FF"));
+    assert_eq!(PermanentHandle(0x4000_000E).name(), None);
+}
+
+#[test]
+fn small_enumerations_spot_values() {
+    assert_eq!(ClockAdjust::COARSE_SLOWER.0, -3);
+    assert_eq!(ClockAdjust::NO_CHANGE.0, 0);
+    assert_eq!(ClockAdjust::COARSE_FASTER.0, 3);
+    assert_eq!(
+        format!("{:?}", ClockAdjust::MEDIUM_SLOWER),
+        "ClockAdjust(TPM_CLOCK_MEDIUM_SLOWER)"
+    );
+    assert_eq!(format!("{:?}", ClockAdjust(-4)), "ClockAdjust(0xfc)");
+    assert_eq!((StartupType::CLEAR.0, StartupType::STATE.0), (0, 1));
+    assert_eq!(
+        (
+            SessionType::HMAC.0,
+            SessionType::POLICY.0,
+            SessionType::TRIAL.0
+        ),
+        (0, 1, 3)
+    );
+    assert_eq!(SessionType(2).name(), None); // not assigned in Table 21
+    assert_eq!(EaOperand::EQ.0, 0);
+    assert_eq!(EaOperand::BITCLEAR.0, 0x000B);
+    assert_eq!(PlatformSpecific::PC.0, 1);
+    assert_eq!(PlatformSpecific::TC.0, 0x0F);
+    // Values past the last row are data.
+    assert_eq!(EaOperand(0x000C).name(), None);
+    assert_eq!(PlatformSpecific(0x10).name(), None);
+}
+
+#[test]
+fn specification_values_equal_the_table() {
+    let rows = rows("TPM_SPEC");
+    let got = [
+        ("TPM_SPEC_FAMILY", spec::FAMILY),
+        ("TPM_SPEC_LEVEL", spec::LEVEL),
+        ("TPM_SPEC_VERSION", spec::VERSION),
+        ("TPM_SPEC_YEAR", spec::YEAR),
+        ("TPM_SPEC_DAY_OF_YEAR", spec::DAY_OF_YEAR),
+    ];
+    assert_eq!(rows.len(), got.len());
+    for ((name, text, _), (n, v)) in rows.iter().zip(got) {
+        assert_eq!(*name, n);
+        assert_eq!(i64::from(v), value(text), "{name}");
+    }
+    let generated = self::rows("TPM_GENERATED");
+    assert_eq!(generated.len(), 1);
+    assert_eq!(generated[0].0, "TPM_GENERATED_VALUE");
+    assert_eq!(i64::from(spec::GENERATED_VALUE), value(generated[0].1));
+    // Independent of the CSV: 0xFF followed by "TCG" (6.2), and ASCII "2.0" with a null terminator (Table 6).
+    assert_eq!(spec::GENERATED_VALUE.to_be_bytes(), *b"\xffTCG");
+    assert_eq!(spec::FAMILY.to_be_bytes(), *b"2.0\0");
+    assert_eq!(spec::VERSION, 138);
 }
