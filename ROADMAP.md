@@ -73,11 +73,11 @@ Kept here as prose, not rows.
   are all pinned locally (`docs/notes/revision-comparison.md`, option A). Later revisions are reached by asking the TPM
   (`TPM_CAP_COMMANDS`, `TPM_CAP_ALGS`, `TestParms`), never by the revision number, and unknown values are carried as
   data. Anything a row takes from 01.83 or Version 185 says so. The reading is still the owner's to overturn. `no_std`
-  with `alloc` like `cardkit` and `rdpkit`, or `std`, is **not decided**; prefer `no_std` so firmware and kernel callers
-  are not excluded.
+  with `alloc`: **decided 2026-12-17** (`#![no_std]`, `extern crate alloc`, a default `std` feature only for `std::error::Error`),
+  so firmware and kernel callers are not excluded.
 - **D3. Crate split.** The scaffold is one crate, `tpmkit`, for the core. Whether marshalling is split from sessions,
   as `cardkit` splits `apdu-core` and `apdu-exchange`, is decided when the second part has code.
-- **D4. Who supplies the cryptography.** The authorization HMAC, key derivation and parameter encryption need hashes,
+- **D4. Who supplies the cryptography.** **Decided 2026-12-17** (owner: "research and decide"; `docs/notes/decide-d4-d8-crypto-and-zeroize.md`): the core takes a caller-supplied `Crypto` trait (hash, HMAC, AES block, random, ECDH, RSA-OAEP) and stays dependency-free; KDFa, KDFe, XOR obfuscation and CFB are written in `tpmkit` over that trait. A `cryptokit`-backed implementation is an optional adapter, not a core dependency. `cryptokit` lacks RSA-OAEP (its `public_op` is private): that is a request to `cryptokit`, not a `tpmkit` change.  The authorization HMAC, key derivation and parameter encryption need hashes,
   HMAC and a cipher. Options: a `Crypto` trait the caller implements (core stays dependency-free, caller picks a
   library); hand-written primitives in the crate (what `rdpkit` did, with a larger audit surface); an optional
   feature that pulls a vetted crate; or the workspace's `cryptokit` (scaffolded 2026-12-12; `cryptokit/src` already holds hmac, hash, ecdsa, rsa and
@@ -87,30 +87,30 @@ Kept here as prose, not rows.
   session nonce (the caller's initial nonce is at least 16 octets, Part 1 19.6.3.2), and the design takes them through
   a caller-supplied provider so the password path needs none. `cryptokit` does have hmac, hash, ecdsa and rsa code, so
   the "nothing implemented" remark above is stale; check its ROADMAP before depending on it.
-- **D5. A shared signing interface** (sign, list keys, attest) with `piv-card`, `ctapkit` and `webauthnkit`. Noted in
+- **D5. A shared signing interface** **Decided 2026-12-17: closed as the one-way seam** described below; no five-way interface is built.  (sign, list keys, attest) with `piv-card`, `ctapkit` and `webauthnkit`. Noted in
   `PLAN.md`; not built, not designed, no arrow in the registry. **Proposed closed 2026-12-15 as "not a symmetric
   five-way interface; one-way seam":** `docs/notes/shared-signing-interface.md` finds one code-bearing project and no
   implemented `sign`, and the owner steer makes the arrow one-way (a card emulator calls `tpmkit`). The replacement is
   the narrow key API of `docs/design/tpm-keys.md` and an adapter that lives with the emulator; the owner confirms.
-- **D6. TIS/CRB in scope?** (Sharpened 2026-12-15: both interfaces are in the PTP document and were read; the protocol engine is fully specified and
+- **D6. TIS/CRB in scope?** **Decided 2026-12-17** (`docs/notes/decide-d6-linux-and-tis.md`): the register-protocol engine (`tpmkit-tis`) is in scope as a later rung, behind a caller-supplied memory-access trait, for firmware and kernel-adjacent callers. Address discovery and ACPI parsing are out of scope, and no user-space `/dev/mem` backend will be written. `tpmkit-tpmrm` and `tpmkit-sim` come first.  (Sharpened 2026-12-15: both interfaces are in the PTP document and were read; the protocol engine is fully specified and
   needs no I/O of its own, so a register-level transport behind a caller-supplied memory-access trait is possible; discovery of the base
   address and ACPI parsing are not specified there. The key API does not depend on the answer. Evidence: `docs/design/tpm-keys.md` 14.) User-space access to the platform interface needs physical-memory or port access, which
   an operating system normally forbids; the useful form may be a transport for firmware or a kernel-adjacent caller,
   or none. Decide after reading the interface document.
-- **D7. Test peers.** Which simulator, and whether a hardware TPM is ever part of CI. A test against a simulator is
+- **D7. Test peers.** **Decided 2026-12-17** (`docs/notes/decide-d7-simulators.md`): the TCG reference simulator (`ms-tpm-20-ref`) is the first peer, run as an external process, with the framing its `TpmTcpProtocol.h` documents; `swtpm` is the second peer on Linux; `ibmswtpm2` is a cross-check only; no hardware TPM in CI. The first tests are the lockout (L1) and PIN-fail (P1) cases in that note, because no candidate's behaviour there is verified.  Which simulator, and whether a hardware TPM is ever part of CI. A test against a simulator is
   never reported as a result about hardware.
   Survey 2026-12-16 (recommendation only, unverified): the TCG reference simulator as an external process, swtpm as an optional
   Linux second peer; `docs/design/tpm-keys.md` 16.
   Sharpened 2026-12-15 by `docs/design/tpm-keys.md` section 9: the wanted properties are a socket or in-process
   interface `tpmkit-sim` can frame from its own documentation, resettable state (to provoke a seed change), settable
   dictionary-attack parameters (to test lockout) and a fetchable CI build; none is chosen here.
-- **D8. Secrets in memory.** Zeroising a secret on drop needs a dependency in safe Rust; take a vetted crate (licence
+- **D8. Secrets in memory.** **Decided 2026-12-17: no `zeroize` dependency.** Keep the in-tree overwrite plus `black_box`, add a compiler fence, and document the limit; revisit if a vetted crate is wanted for a platform target.  Zeroising a secret on drop needs a dependency in safe Rust; take a vetted crate (licence
   read) or accept redaction without erasure (`docs/design/tpm-keys.md` 6.2).
-- **D9. Default persistence mechanism** for a long-lived key: blob under a primary, persistent handle, or re-derivation
+- **D9. Default persistence mechanism** **Decided 2026-12-17: blob under a primary key is the default;** a persistent handle is an option, re-derivation is not offered.  for a long-lived key: blob under a primary, persistent handle, or re-derivation
   (`docs/design/tpm-keys.md` 4.5). Recommended: blob under a primary, persistent handle as an option.
-- **D10. Hierarchy and its authorization.** Which hierarchy a caller is assumed to have and whether `tpmkit` ever manages
+- **D10. Hierarchy and its authorization.** **Decided 2026-12-17: the caller supplies hierarchy authorizations;** `tpmkit` never manages them.  Which hierarchy a caller is assumed to have and whether `tpmkit` ever manages
   hierarchy authorizations (recommended: no, the caller supplies them; `docs/design/tpm-keys.md` 4.3, 7).
-- **Card-side decisions V3 (adapter location) and V4 (PIN versus TPM authorization)** are `cardkit`'s; the TCG facts they
+- **Card-side decisions V3 (adapter location) and V4 (PIN versus TPM authorization)** **Decided 2026-12-17 for `tpmkit`'s side (cardkit's owner may overturn):** V3, the adapter is a module of the card emulator's composition root, not a crate here. V4, option A (the applet counts PIN tries; the TPM key's authValue is a stored high-entropy value) is the default; option C (an NV PIN-fail index) is a later gate row; option B (user secret as a DA-protected authValue) is not offered as a default because wrong guesses would lock out the whole TPM.  are `cardkit`'s; the TCG facts they
   need are attached in `docs/design/tpm-keys.md` 8.1 and 8.3. Recommended adapter home: a module of the composition root.
-- **D11. Compile-time size ceiling.** The fixed upper bound the `no_std` key, signature and buffer types are sized to, and which
+- **D11. Compile-time size ceiling.** **Decided 2026-12-17** (`docs/notes/decide-d11-size-ceiling.md`): a `Ceilings` struct of plain `usize` fields with named profiles (`CLASSICAL_138`, `PTP_MIN`, `PQC_185`); parsing borrows and checks against it; owned fixed-capacity types are const-generic with per-profile aliases; a TPM-reported size above the ceiling is a typed error, never clamped. Classical profile command and response ceiling 4096; the post-quantum profile's 8192 is a policy number, not a TCG one.  The fixed upper bound the `no_std` key, signature and buffer types are sized to, and which
   revision's limits it follows; the TPM reports its own limits at run time (`docs/design/tpm-keys.md` 13).
