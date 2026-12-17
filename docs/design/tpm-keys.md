@@ -724,3 +724,45 @@ tables when each is implemented, with the CSV as the cross-check, and a test fai
   requirements; errata for the structure tables; the Part 3 error lists per command; the unresolved Part 1 contradictions
   above; a rendered-page check of any table.
 
+## 16. Fifth fan-out (2026-12-16): unread Part 1, errata, simulators, Linux device
+
+Notes S, T and U in `tpm-keys-readnotes/`. S read the local corpus; T and U used public web pages through a summarising
+fetcher, so **their facts are UNVERIFIED until re-read on the raw page or a local clone** and no row rests on them alone.
+
+- **Errata (S).** 54 entries of errata 1.16 (Rev 01.38), 8 of errata v3 (01.83) and 10 of errata 1 (185), each with its
+  affected section. Those touching this design: `DictionaryAttackParameters` does **not** reset the failure count (so
+  the lockout test of section 9 item 6 must reset it with the lockout-reset command, not by reparameterising); the NV PIN
+  index corrections (option C of 8.3: owner-read and policy-write indexes are recommended, and the reference code's
+  count handling for policy-authorized use was wrong before a later fix); the saved-context handle type changes; the
+  timeout buffer may be eight octets; an anonymous certify gives an empty qualified name; labels must be NUL-terminated; several
+  response-code corrections; attribute-check and seed-value-size corrections; and in 185 a no-result error and a
+  hash rule for schemes without a hash. Errata 1.16 supersedes Part 1 Annex C.5 for derived keys. The printed dates of
+  errata 1.16 and v3 are August 2026. **Every cited fact of sections 4 to 8 is to be re-checked against this table
+  before its row is `[ok]`.**
+- **Part 1 read (S).** The duplication wrapper equations, the sign/decrypt/restricted combination table (Table 24), the
+  whole of policy mechanics (PolicyPCR with its update counter, tickets and timeouts, trial sessions), and context
+  management (saved-context structure, context HMAC and encryption, the context-gap rule, eviction, incidental use of an
+  object slot, where a hash start can flush a loaded object). Each section ends with a "client model" list in note S, the
+  work list for the policy and context rows.
+- **Simulators (T, for D7; a recommendation, not a decision).** The agent recommends the TCG reference simulator
+  (tags for 1.83 and 184, BSD-licensed) run as an external process over its socket protocol, built from source, with
+  swtpm (libtpms, Linux only, which moved to 1.83) as an optional second peer. Framing as the project documents it: the
+  command port carries a four-byte command code, then for a command a locality byte, a four-byte length and the TPM bytes,
+  and every reply ends in a four-byte zero status; most integers are big-endian with two host-order exceptions; a
+  platform port carries power, NV and cancel signals; NV state lives in a file in the working directory, so each test uses a
+  fresh directory. swtpm's data socket carries raw TPM bytes with a separate control protocol, so the two are different
+  `tpmkit-sim` framings. The IBM simulator uses the same protocol family and serves one client. No Rust-native simulator
+  was found. **Unverified:** dictionary-attack, clear, PIN Fail and policy behaviour on any simulator (only the commands'
+  presence was seen), Windows build, the licence texts. D7 stays open; the first thing a simulator must do is pass the
+  lockout and PIN Fail tests, and that is tested before it is adopted.
+- **Linux device (U).** There is no kernel documentation page for the device contract; the source on a GitHub mirror says:
+  one command per write; a write fails if the previous response is unread; reads may be partial and an unread response is
+  dropped after a timeout; non-blocking use queues the command; there is no cancel and no ioctl; the resource-managed device is
+  TPM 2.0 only, keeps per-open state, virtualises transient handles but not session handles, has a small fixed number of
+  context and session slots per open, and flushes the whole space on any failure. The TCG access-broker and
+  resource-manager specification (read in full) requires per-connection isolation, virtual transient handles keeping the
+  top byte, non-virtualised session handles, per-connection cancel and a resource-manager error layer, and mandates no
+  code for exhaustion. The kernel need not follow that specification's capability-virtualisation rules. A transport crate
+  must: write one command, read in a loop, map errno values, offer no cancel, drop its handle cache on any error, and
+  respect the slot limit. Buffer-size constants and signal behaviour are unverified.
+
