@@ -9,6 +9,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod constants;
+pub mod crypto;
 pub mod framing;
 pub mod marshal;
 pub mod secret;
