@@ -11,6 +11,7 @@ extern crate std;
 pub mod constants;
 pub mod crypto;
 pub mod framing;
+pub mod handles;
 pub mod marshal;
 pub mod secret;
 pub mod transport;
