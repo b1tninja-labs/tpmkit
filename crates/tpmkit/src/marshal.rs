@@ -1,6 +1,6 @@
 //! Marshalling primitives: bounds-checked big-endian integers, sized buffers and counted lists.
 //!
-//! Basis: `docs/notes/read-part2-marshalling.md` (Part 2, Rev 01.38). Byte order is big-endian, from Part 1 section 7.1
+//! Basis: `docs/notes/read-part2-marshalling.md` (Part 2, read in Rev 01.38; clauses 9 to 15 not compared with the 01.59 baseline). Byte order is big-endian, from Part 1 section 7.1
 //! (not Part 2). A sized buffer is a `u16` size then that many octets (the note, 1.4); a list is a `u32` count then the
 //! elements (the note, 1.5). The `u8`/`u16`/`u32`/`u64` widths are the base types of the note, 1.1.
 //!

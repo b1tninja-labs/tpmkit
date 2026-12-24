@@ -1,17 +1,17 @@
-//! Algorithm, command, response-code, structure-tag, handle and related constants, TCG TPM 2.0 Library Rev 01.38.
+//! Algorithm, command, response-code, structure-tag, handle and related constants, TCG TPM 2.0 Library Rev 01.59.
 //!
-//! The named values are generated from the Part 2 tables as read from the Rev 01.38 PDF (specification values Table 6,
+//! The named values are generated from the Part 2 tables as read from the Rev 01.59 PDF (specification values Table 6,
 //! `TPM_GENERATED` Table 7, algorithm identifiers Table 9, ECC curves Table 10, command codes Table 12, response codes
 //! Table 16, clock adjustments Table 17, EA operands Table 18, structure tags Table 19, startup types Table 20, session
 //! types Table 21, capabilities Table 22, property tags Tables 23 and 24, platform values Table 25, handle types Table
-//! 27, permanent handles Table 28) and are checked against `tests/data/constants-01.38.csv` by `tests/constants.rs`.
+//! 27, permanent handles Table 28) and are checked against `tests/data/constants-01.59.csv` by `tests/constants.rs`.
 //! Nothing here was typed from memory. The regions between `// @generated begin` and `// @generated end` lines are
 //! written by `tools/gen_constants.py` from that CSV and are not edited by hand: change a value only by re-reading the
 //! table and the CSV, regenerate (`python tools/gen_constants.py` from the repository root), and the test says if the
 //! two disagree.
 //!
 //! Each type is a newtype over the wire integer. **Every value is representable**: the field is public, `From` goes
-//! both ways, and a value the Rev 01.38 table does not name is data (`name()` returns `None`), never an error. Later
+//! both ways, and a value the Rev 01.59 table does not name is data (`name()` returns `None`), never an error. Later
 //! revisions only add values (`docs/notes/revision-comparison.md`), so a TPM that reports one is still carried.
 //!
 //! Several tables repeat a value under two names (a `*_FIRST` or `*_LAST` sentinel, `TPM_ALG_SHA` and `TPM_ALG_SHA1`).
@@ -39,7 +39,7 @@ macro_rules! code_type {
                 pub const $id: Self = Self($val);
             )*
 
-            /// Every row of the Rev 01.38 table in table order, sentinels and repeated values included.
+            /// Every row of the Rev 01.59 table in table order, sentinels and repeated values included.
             pub const ALL: &'static [(Self, &'static str)] = &[ $( (Self::$id, $name), )* ];
 
             /// The value as carried on the wire.
@@ -49,7 +49,7 @@ macro_rules! code_type {
             }
 
             /// The specification name of this value: the first row of the table with this value that is not a
-            /// `_FIRST` or `_LAST` sentinel. `None` for a value the Rev 01.38 table does not name.
+            /// `_FIRST` or `_LAST` sentinel. `None` for a value the Rev 01.59 table does not name.
             #[must_use]
             pub fn name(self) -> Option<&'static str> {
                 Self::ALL
@@ -58,7 +58,7 @@ macro_rules! code_type {
                     .map(|(_, n)| *n)
             }
 
-            /// Whether the Rev 01.38 table names this value (a sentinel-only value is not named).
+            /// Whether the Rev 01.59 table names this value (a sentinel-only value is not named).
             #[must_use]
             pub fn is_known(self) -> bool {
                 self.name().is_some()
@@ -100,11 +100,11 @@ pub mod spec {
     #[doc = "`TPM_SPEC_LEVEL`"]
     pub const LEVEL: u32 = 0;
     #[doc = "`TPM_SPEC_VERSION`"]
-    pub const VERSION: u32 = 138;
+    pub const VERSION: u32 = 159;
     #[doc = "`TPM_SPEC_YEAR`"]
-    pub const YEAR: u32 = 2016;
+    pub const YEAR: u32 = 2026;
     #[doc = "`TPM_SPEC_DAY_OF_YEAR`"]
-    pub const DAY_OF_YEAR: u32 = 273;
+    pub const DAY_OF_YEAR: u32 = 32;
     #[doc = "`TPM_GENERATED_VALUE`"]
     pub const GENERATED_VALUE: u32 = 0xFF54_4347;
 }
@@ -114,10 +114,11 @@ pub mod spec {
 code_type! {
     /// A `TPM_ALG_ID` algorithm identifier (Part 2 6.3, Table 9).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     Alg(u16), 16;
     ERROR = 0x0000 => "TPM_ALG_ERROR",
     RSA = 0x0001 => "TPM_ALG_RSA",
+    TDES = 0x0003 => "TPM_ALG_TDES",
     SHA = 0x0004 => "TPM_ALG_SHA",
     SHA1 = 0x0004 => "TPM_ALG_SHA1",
     HMAC = 0x0005 => "TPM_ALG_HMAC",
@@ -147,6 +148,9 @@ code_type! {
     ECC = 0x0023 => "TPM_ALG_ECC",
     SYMCIPHER = 0x0025 => "TPM_ALG_SYMCIPHER",
     CAMELLIA = 0x0026 => "TPM_ALG_CAMELLIA",
+    SHA3_256 = 0x0027 => "TPM_ALG_SHA3_256",
+    SHA3_384 = 0x0028 => "TPM_ALG_SHA3_384",
+    SHA3_512 = 0x0029 => "TPM_ALG_SHA3_512",
     CTR = 0x0040 => "TPM_ALG_CTR",
     OFB = 0x0041 => "TPM_ALG_OFB",
     CBC = 0x0042 => "TPM_ALG_CBC",
@@ -157,7 +161,7 @@ code_type! {
 code_type! {
     /// A `TPM_ECC_CURVE` elliptic curve identifier (Part 2 6.4, Table 10).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     EccCurve(u16), 16;
     NONE = 0x0000 => "TPM_ECC_NONE",
     NIST_P192 = 0x0001 => "TPM_ECC_NIST_P192",
@@ -173,7 +177,7 @@ code_type! {
 code_type! {
     /// A `TPM_CC` command code (Part 2 6.5, Table 12).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     CommandCode(u32), 32;
     FIRST = 0x0000_011F => "TPM_CC_FIRST",
     NV_UNDEFINE_SPACE_SPECIAL = 0x0000_011F => "TPM_CC_NV_UndefineSpaceSpecial",
@@ -230,11 +234,13 @@ code_type! {
     CREATE = 0x0000_0153 => "TPM_CC_Create",
     ECDH_Z_GEN = 0x0000_0154 => "TPM_CC_ECDH_ZGen",
     HMAC = 0x0000_0155 => "TPM_CC_HMAC",
+    MAC = 0x0000_0155 => "TPM_CC_MAC",
     IMPORT = 0x0000_0156 => "TPM_CC_Import",
     LOAD = 0x0000_0157 => "TPM_CC_Load",
     QUOTE = 0x0000_0158 => "TPM_CC_Quote",
     RSA_DECRYPT = 0x0000_0159 => "TPM_CC_RSA_Decrypt",
     HMAC_START = 0x0000_015B => "TPM_CC_HMAC_Start",
+    MAC_START = 0x0000_015B => "TPM_CC_MAC_Start",
     SEQUENCE_UPDATE = 0x0000_015C => "TPM_CC_SequenceUpdate",
     SIGN = 0x0000_015D => "TPM_CC_Sign",
     UNSEAL = 0x0000_015E => "TPM_CC_Unseal",
@@ -288,7 +294,12 @@ code_type! {
     CREATE_LOADED = 0x0000_0191 => "TPM_CC_CreateLoaded",
     POLICY_AUTHORIZE_NV = 0x0000_0192 => "TPM_CC_PolicyAuthorizeNV",
     ENCRYPT_DECRYPT2 = 0x0000_0193 => "TPM_CC_EncryptDecrypt2",
-    LAST = 0x0000_0193 => "TPM_CC_LAST",
+    AC_GET_CAPABILITY = 0x0000_0194 => "TPM_CC_AC_GetCapability",
+    AC_SEND = 0x0000_0195 => "TPM_CC_AC_Send",
+    POLICY_AC_SEND_SELECT = 0x0000_0196 => "TPM_CC_Policy_AC_SendSelect",
+    CERTIFY_X509 = 0x0000_0197 => "TPM_CC_CertifyX509",
+    ACT_SET_TIMEOUT = 0x0000_0198 => "TPM_CC_ACT_SetTimeout",
+    LAST = 0x0000_0198 => "TPM_CC_LAST",
     CC_VEND = 0x2000_0000 => "CC_VEND",
     VENDOR_TCG_TEST = 0x2000_0000 => "TPM_CC_Vendor_TCG_Test",
 }
@@ -296,7 +307,7 @@ code_type! {
 code_type! {
     /// A `TPM_CAP` capability category for `TPM2_GetCapability` (Part 2 6.12, Table 22).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     Capability(u32), 32;
     FIRST = 0x0000_0000 => "TPM_CAP_FIRST",
     ALGS = 0x0000_0000 => "TPM_CAP_ALGS",
@@ -309,14 +320,15 @@ code_type! {
     PCR_PROPERTIES = 0x0000_0007 => "TPM_CAP_PCR_PROPERTIES",
     ECC_CURVES = 0x0000_0008 => "TPM_CAP_ECC_CURVES",
     AUTH_POLICIES = 0x0000_0009 => "TPM_CAP_AUTH_POLICIES",
-    LAST = 0x0000_0009 => "TPM_CAP_LAST",
+    ACT = 0x0000_000A => "TPM_CAP_ACT",
+    LAST = 0x0000_000A => "TPM_CAP_LAST",
     VENDOR_PROPERTY = 0x0000_0100 => "TPM_CAP_VENDOR_PROPERTY",
 }
 
 code_type! {
     /// A `TPM_PT` property tag, the selector of the TPM-properties capability (Part 2 6.13, Table 23).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     Property(u32), 32;
     NONE = 0x0000_0000 => "TPM_PT_NONE",
     FAMILY_INDICATOR = 0x0000_0100 => "TPM_PT_FAMILY_INDICATOR",
@@ -392,7 +404,7 @@ code_type! {
 code_type! {
     /// A `TPM_PT_PCR` PCR property tag (Part 2 6.13, Table 23): a separate number space from [`Property`], with plain values below 0x100.
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     PcrProperty(u32), 32;
     FIRST = 0x0000_0000 => "TPM_PT_PCR_FIRST",
     SAVE = 0x0000_0000 => "TPM_PT_PCR_SAVE",
@@ -416,7 +428,7 @@ code_type! {
 code_type! {
     /// A `TPM_CLOCK_ADJUST` clock-rate step for `TPM2_ClockRateAdjust` (Part 2 6.7, Table 17): a signed byte.
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     ClockAdjust(i8), 8;
     COARSE_SLOWER = -3 => "TPM_CLOCK_COARSE_SLOWER",
     MEDIUM_SLOWER = -2 => "TPM_CLOCK_MEDIUM_SLOWER",
@@ -430,7 +442,7 @@ code_type! {
 code_type! {
     /// A `TPM_EO` arithmetic operand of the extended-authorization commands (Part 2 6.8, Table 18).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     EaOperand(u16), 16;
     EQ = 0x0000 => "TPM_EO_EQ",
     NEQ = 0x0001 => "TPM_EO_NEQ",
@@ -449,7 +461,7 @@ code_type! {
 code_type! {
     /// A `TPM_ST` structure tag (Part 2 6.9, Table 19).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     StructureTag(u16), 16;
     RSP_COMMAND = 0x00C4 => "TPM_ST_RSP_COMMAND",
     NULL = 0x8000 => "TPM_ST_NULL",
@@ -462,6 +474,7 @@ code_type! {
     ATTEST_QUOTE = 0x8018 => "TPM_ST_ATTEST_QUOTE",
     ATTEST_TIME = 0x8019 => "TPM_ST_ATTEST_TIME",
     ATTEST_CREATION = 0x801A => "TPM_ST_ATTEST_CREATION",
+    ATTEST_NV_DIGEST = 0x801C => "TPM_ST_ATTEST_NV_DIGEST",
     CREATION = 0x8021 => "TPM_ST_CREATION",
     VERIFIED = 0x8022 => "TPM_ST_VERIFIED",
     AUTH_SECRET = 0x8023 => "TPM_ST_AUTH_SECRET",
@@ -473,7 +486,7 @@ code_type! {
 code_type! {
     /// A `TPM_SU` startup type for `TPM2_Startup` and `TPM2_Shutdown` (Part 2 6.10, Table 20).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     StartupType(u16), 16;
     CLEAR = 0x0000 => "TPM_SU_CLEAR",
     STATE = 0x0001 => "TPM_SU_STATE",
@@ -482,7 +495,7 @@ code_type! {
 code_type! {
     /// A `TPM_SE` session type for `TPM2_StartAuthSession` (Part 2 6.11, Table 21).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     SessionType(u8), 8;
     HMAC = 0x00 => "TPM_SE_HMAC",
     POLICY = 0x01 => "TPM_SE_POLICY",
@@ -492,7 +505,7 @@ code_type! {
 code_type! {
     /// A `TPM_PS` platform-specific value, reported as `TPM_PT_PS_FAMILY_INDICATOR` (Part 2 6.15, Table 25).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     PlatformSpecific(u32), 32;
     MAIN = 0x0000_0000 => "TPM_PS_MAIN",
     PC = 0x0000_0001 => "TPM_PS_PC",
@@ -515,7 +528,7 @@ code_type! {
 code_type! {
     /// A `TPM_HT` handle type, the most significant octet of a handle (Part 2 7.2, Table 27).
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     HandleType(u8), 8;
     PCR = 0x00 => "TPM_HT_PCR",
     NV_INDEX = 0x01 => "TPM_HT_NV_INDEX",
@@ -526,12 +539,13 @@ code_type! {
     PERMANENT = 0x40 => "TPM_HT_PERMANENT",
     TRANSIENT = 0x80 => "TPM_HT_TRANSIENT",
     PERSISTENT = 0x81 => "TPM_HT_PERSISTENT",
+    AC = 0x90 => "TPM_HT_AC",
 }
 
 code_type! {
     /// A `TPM_RH` permanent handle or `TPM_RS_PW` (Part 2 7.4, Table 28): a whole 32-bit handle value.
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     PermanentHandle(u32), 32;
     FIRST = 0x4000_0000 => "TPM_RH_FIRST",
     SRK = 0x4000_0000 => "TPM_RH_SRK",
@@ -550,13 +564,15 @@ code_type! {
     PLATFORM_NV = 0x4000_000D => "TPM_RH_PLATFORM_NV",
     AUTH_00 = 0x4000_0010 => "TPM_RH_AUTH_00",
     AUTH_FF = 0x4000_010F => "TPM_RH_AUTH_FF",
-    LAST = 0x4000_010F => "TPM_RH_LAST",
+    ACT_0 = 0x4000_0110 => "TPM_RH_ACT_0",
+    ACT_F = 0x4000_011F => "TPM_RH_ACT_F",
+    LAST = 0x4000_011F => "TPM_RH_LAST",
 }
 
 code_type! {
     /// A `TPM_RC` additive modifier from the last block of Part 2 Table 16 (`TPM_RC_P`, `TPM_RC_1`, ...): the amount added to an error number to say which handle, session or parameter it is about. These are not response codes; see [`ResponseCode`].
     ///
-    /// Every value is representable; a value not in the Rev 01.38 table is carried as data.
+    /// Every value is representable; a value not in the Rev 01.59 table is carried as data.
     ResponseModifier(u32), 32;
     H = 0x0000_0000 => "TPM_RC_H",
     P = 0x0000_0040 => "TPM_RC_P",
@@ -656,6 +672,14 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::OBJECT.0),
             dependency: None,
+            status: Some(AlgStatus::Standard),
+        },
+    ),
+    (
+        Alg::TDES,
+        AlgClass {
+            kinds: AlgKinds(AlgKinds::SYMMETRIC.0),
+            dependency: None,
             status: Some(AlgStatus::Assigned),
         },
     ),
@@ -664,7 +688,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -672,7 +696,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -680,7 +704,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0 | AlgKinds::SIGNING.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -688,7 +712,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::SYMMETRIC.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -696,7 +720,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0 | AlgKinds::METHOD.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -704,7 +728,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0 | AlgKinds::SYMMETRIC.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -712,7 +736,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -760,7 +784,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0),
             dependency: Some(AlgDependency::Rsa),
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -768,7 +792,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::ENCRYPTION.0),
             dependency: Some(AlgDependency::Rsa),
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -776,7 +800,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0),
             dependency: Some(AlgDependency::Rsa),
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -784,7 +808,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0),
             dependency: Some(AlgDependency::Ecc),
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -792,7 +816,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::METHOD.0),
             dependency: Some(AlgDependency::Ecc),
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -800,7 +824,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0),
             dependency: Some(AlgDependency::Ecc),
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -816,7 +840,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0 | AlgKinds::METHOD.0),
             dependency: Some(AlgDependency::Ecc),
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -832,7 +856,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0 | AlgKinds::METHOD.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -840,7 +864,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::OBJECT.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -848,13 +872,37 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::OBJECT.0 | AlgKinds::SYMMETRIC.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
         Alg::CAMELLIA,
         AlgClass {
             kinds: AlgKinds(AlgKinds::SYMMETRIC.0),
+            dependency: None,
+            status: Some(AlgStatus::Assigned),
+        },
+    ),
+    (
+        Alg::SHA3_256,
+        AlgClass {
+            kinds: AlgKinds(AlgKinds::HASH.0),
+            dependency: None,
+            status: Some(AlgStatus::Assigned),
+        },
+    ),
+    (
+        Alg::SHA3_384,
+        AlgClass {
+            kinds: AlgKinds(AlgKinds::HASH.0),
+            dependency: None,
+            status: Some(AlgStatus::Assigned),
+        },
+    ),
+    (
+        Alg::SHA3_512,
+        AlgClass {
+            kinds: AlgKinds(AlgKinds::HASH.0),
             dependency: None,
             status: Some(AlgStatus::Assigned),
         },
@@ -888,7 +936,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         AlgClass {
             kinds: AlgKinds(AlgKinds::SYMMETRIC.0 | AlgKinds::ENCRYPTION.0),
             dependency: None,
-            status: Some(AlgStatus::Assigned),
+            status: Some(AlgStatus::Standard),
         },
     ),
     (
@@ -905,7 +953,7 @@ const CLASSES: &[(Alg, AlgClass)] = &[
 impl Alg {
     /// The Table 9 classification of this algorithm.
     ///
-    /// `None` for an unknown value and for four 01.38 rows whose wrapped classification cell was flagged unsure
+    /// `None` for an unknown value and for four rows whose wrapped classification cell was flagged unsure in 01.38
     /// when read (`TPM_ALG_KEYEDHASH`, `TPM_ALG_OAEP`, `TPM_ALG_ECDAA`, `TPM_ALG_SM2`): those are left out rather
     /// than decided.
     #[must_use]

@@ -5,8 +5,9 @@
 //! Nothing here performs I/O and nothing here links a foreign library.
 //!
 //! Sources: `docs/notes/read-crypto-primitives.md` (sections 2, 4.3, 5) and `docs/notes/decide-d4-d8-crypto-and-zeroize.md`,
-//! which paraphrase TCG TPM 2.0 Library Rev 01.38 Part 1 (11.4.9.2, 11.4.9.3, 11.4.6.1 to 11.4.6.3, 21.1 to 21.3, Table 1),
-//! Errata 1.16 (2.11, 2.29) and the Part 4 reference code. A point the notes mark `[inferred]` or leave open is marked
+//! paraphrase TCG TPM 2.0 Library Rev 01.38 and its errata 1.16 (2.11, 2.29). Section numbers below are those of the
+//! baseline, Rev 01.59 Part 1 (11.4.10.2, 11.4.10.3, 11.4.7.1 to 11.4.7.3, 21.1 to 21.3, Table 1), compared against the
+//! 01.38 text on 2026-12-23. A point the notes mark `[inferred]` or leave open is marked
 //! `inferred` or named under "Unresolved" in the item's documentation, and is a parameter or a typed error, never a silent
 //! choice.
 //!
@@ -50,9 +51,9 @@ pub const CFB_SEGMENT_FULL_BLOCK: u16 = 128;
 
 /// `"ATH"` with its terminating NUL (41 54 48 00): the label of the session key (Part 1 clause 4, 19.6.8).
 pub const LABEL_ATH: &[u8] = b"ATH\0";
-/// `"XOR"` with its terminating NUL (58 4F 52 00): the label of XOR obfuscation (Part 1 11.4.6.3).
+/// `"XOR"` with its terminating NUL (58 4F 52 00): the label of XOR obfuscation (Part 1 11.4.7.3).
 pub const LABEL_XOR: &[u8] = b"XOR\0";
-/// `"CFB"` with its terminating NUL (43 46 42 00): the label of the CFB key and IV (Part 1 11.4.6.2).
+/// `"CFB"` with its terminating NUL (43 46 42 00): the label of the CFB key and IV (Part 1 11.4.7.2).
 pub const LABEL_CFB: &[u8] = b"CFB\0";
 /// `"SECRET"` with its terminating NUL (seven octets): the label of the salt (Part 1 19.6.13, Annex B.4 and C.6).
 pub const LABEL_SECRET: &[u8] = b"SECRET\0";
@@ -256,7 +257,7 @@ fn kdfa_stream<C: Crypto + ?Sized>(
 /// KDFa: `K(i) = HMAC_hash(key, [i]_32 || label || contextU || contextV || [bits]_32)`, `i` from 1, the leftmost `bits / 8`
 /// octets of `K(1) || K(2) || ...` written to `out`.
 ///
-/// Source: Part 1 11.4.9.2, equations (6) to (9) (`read-crypto-primitives.md` section 2); an SP 800-108 counter-mode KDF with
+/// Source: Part 1 11.4.10.2, equations (6) to (8) (`read-crypto-primitives.md` section 2); an SP 800-108 counter-mode KDF with
 /// an HMAC PRF, `r = 32`, `[L]` 32 bits, the label's own NUL as the separator, and `contextU || contextV` as the context.
 ///
 /// * `label` should include its terminating NUL (use [`LABEL_ATH`] and the others). Per Errata 1.16 2.11 a label that does not
@@ -317,16 +318,16 @@ pub fn kdfa_secret<C: Crypto + ?Sized>(
 /// KDFe: `digest_i = H([i]_32 || Z || Use || PartyUInfo || PartyVInfo)`, `i` from 1, the leftmost `bits / 8` octets of
 /// `digest_1 || digest_2 || ...` written to `out`. A plain hash, not an HMAC, and no length field in the input.
 ///
-/// Source: Part 1 11.4.9.3 (equation (10)) and Annex C.6, as in `read-crypto-primitives.md` sections 4.2 and 4.3; the
+/// Source: Part 1 11.4.10.3 (equation (9)) and Annex C.6, as in `read-crypto-primitives.md` sections 4.2 and 4.3; the
 /// one-step KDF of SP 800-56C Rev. 2 section 4.1 (hash option) with `FixedInfo = Use || PartyUInfo || PartyVInfo`.
 ///
 /// * `z` is the shared secret, already front-padded to the curve size by the caller (Annex C.8). This function does not
 ///   pad: padding needs the curve, which the trait does not model yet.
 /// * `use_label` includes its NUL, as for [`kdfa`] (same Errata 1.16 rule).
 /// * `party_u_info` and `party_v_info` are bytes only. For an ECC salt the notes say they are the x coordinates of the
-///   ephemeral and of the TPM key's public point; **unresolved** is which bytes to use when a stored coordinate is shorter
-///   than the curve size (`read-crypto-primitives.md` section 4.2, `[unverified]`), so the caller chooses and this function
-///   takes the bytes as given.
+///   ephemeral and of the TPM key's public point. Rev 01.59 Part 1 Annex C.8 requires an ephemeral or intermediate point to
+///   be padded to the curve size when it is fed to KDFe, so the caller passes both padded; this function takes the bytes
+///   as given.
 /// * `out.len()` must equal `bits / 8`.
 ///
 /// Unresolved: `bits` that is not a multiple of 8 returns [`CryptoError::UnsupportedBitCount`].
@@ -406,7 +407,7 @@ impl fmt::Debug for SessionKdf<'_> {
 /// XOR obfuscation of `data` in place; the same call decrypts. `mask = KDFa(hash, sessionValue, "XOR", nonceNewer,
 /// nonceOlder, data.len() * 8)` and each octet of `data` is XORed with the matching octet of `mask`.
 ///
-/// Source: Part 1 11.4.6.3 and 21.2 (`read-crypto-primitives.md` section 5.1). Only the data portion of the first parameter
+/// Source: Part 1 11.4.7.3 and 21.2 (`read-crypto-primitives.md` section 5.1). Only the data portion of the first parameter
 /// is passed in; the size field stays outside and unchanged. The KDFa runs once for the whole length (the reference code's
 /// chunking produces the same bytes), streamed so no mask buffer is allocated.
 ///
@@ -443,7 +444,7 @@ pub fn xor_obfuscate<C: Crypto + ?Sized>(
 }
 
 /// Derive the AES key and IV: `(key || IV) = KDFa(hash, sessionValue, "CFB", nonceNewer, nonceOlder, keyBits + 128)`, the key
-/// the first `keyBits / 8` octets and the IV the next 16 (Part 1 11.4.6.2, `read-crypto-primitives.md` section 5.2).
+/// the first `keyBits / 8` octets and the IV the next 16 (Part 1 11.4.7.2, `read-crypto-primitives.md` section 5.2).
 fn cfb_key_iv<C: Crypto + ?Sized>(
     c: &C,
     s: &SessionKdf<'_>,
@@ -534,7 +535,7 @@ pub fn cfb128_decrypt<C: Crypto + ?Sized>(
 
 /// Parameter encryption by AES-CFB, in place: derive `(key, IV)` with KDFa (label `"CFB"`) then encrypt.
 ///
-/// Source: Part 1 11.4.6.1, 11.4.6.2, 21.3 and Table 1 (`read-crypto-primitives.md` section 5.2). Only the data portion of the
+/// Source: Part 1 11.4.7.1, 11.4.7.2, 21.3 and Table 1 (`read-crypto-primitives.md` section 5.2). Only the data portion of the
 /// first parameter is passed in. `key_bits` is the session's AES key size (128, 192 or 256); the block is 128 bits.
 ///
 /// Unresolved, exposed as parameters:
@@ -542,7 +543,7 @@ pub fn cfb128_decrypt<C: Crypto + ?Sized>(
 /// * `segment_bits`: the notes `inferred` full-block feedback from Table 1 and could not confirm it against a TCG vector or a
 ///   simulator. Pass [`CFB_SEGMENT_FULL_BLOCK`]; anything else is [`CryptoError::UnsupportedCfbSegment`].
 /// * [`SessionKdf::hash`]: see there.
-/// * Whether a TPM rejects a KDFa output with an all-zero upper key half (Part 1 11.4.9.4) is `[unverified]` and not implemented.
+/// * Whether a TPM rejects a KDFa output with an all-zero upper key half (Part 1 11.4.10.4) is `[unverified]` and not implemented.
 ///
 /// # Errors
 /// [`CryptoError::UnsupportedCfbSegment`], [`CryptoError::UnsupportedKeyBits`], or the backend's error.

@@ -1,10 +1,10 @@
-"""Regenerate the generated regions of crates/tpmkit/src/constants.rs from crates/tpmkit/tests/data/constants-01.38.csv.
+"""Regenerate the generated regions of crates/tpmkit/src/constants.rs from crates/tpmkit/tests/data/constants-01.59.csv.
 
     python tools/gen_constants.py            # rewrite the regions in place
     python tools/gen_constants.py --check    # exit 1 if the file differs from what the CSV generates
 
 Run it from anywhere; paths are relative to this file. The CSV (name,value,table,clause) holds the rows read from the
-Rev 01.38 Part 2 PDF; this script only turns rows into Rust. It writes nothing outside the lines between
+Rev 01.59 Part 2 PDF and errata 1.8; this script only turns rows into Rust. It writes nothing outside the lines between
 `// @generated begin <region>` and `// @generated end <region>` in constants.rs, then passes the whole file through
 rustfmt (stdin to stdout, so the repository's rustfmt settings decide the line breaks). Standard library only.
 
@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CSV_PATH = ROOT / "crates/tpmkit/tests/data/constants-01.38.csv"
+CSV_PATH = ROOT / "crates/tpmkit/tests/data/constants-01.59.csv"
 RS_PATH = ROOT / "crates/tpmkit/src/constants.rs"
 
 # table -> (Rust type, raw type, Debug hex width in bits, identifier prefix to strip, doc line), in output order.
@@ -180,7 +180,7 @@ def region_types(tables) -> str:
     for table, (ty, raw, bits, prefix, doc) in TYPES.items():
         out.append(
             f"code_type! {{\n    /// {doc}\n    ///\n    /// Every value is representable; a value not in the "
-            f"Rev 01.38 table is carried as data.\n    {ty}({raw}), {bits};"
+            f"Rev 01.59 table is carried as data.\n    {ty}({raw}), {bits};"
         )
         seen = {}
         for name, value, _ in tables[table]:

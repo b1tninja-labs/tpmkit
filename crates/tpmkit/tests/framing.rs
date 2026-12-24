@@ -1,7 +1,7 @@
 //! Row "Command and response framing". Peer: none (byte vectors only; no TPM and no simulator).
 //!
 //! Every vector below is **constructed** by hand from the field widths of Part 1 Tables 9 and 11 and the tag values of
-//! Part 2 Table 19 (Rev 01.38). None is a TPM's output, and the command code and response code values are arbitrary:
+//! Part 2 Table 19 (Rev 01.59). None is a TPM's output, and the command code and response code values are arbitrary:
 //! the framing does not interpret them.
 
 use tpmkit::constants::{CommandCode, ResponseCode};

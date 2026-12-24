@@ -1,7 +1,7 @@
-//! ROADMAP row "Algorithm, command and response-code constants" (Rev 01.38 only).
+//! ROADMAP row "Algorithm, command and response-code constants" (Rev 01.59 only).
 //!
-//! `tests/data/constants-01.38.csv` holds name, value, table and clause of every row the constants were built from
-//! (read from the Rev 01.38 PDF: the shared cross-check CSV's `r138` rows for the first slice, Part 2 Tables 6, 7, 16 to
+//! `tests/data/constants-01.59.csv` holds name, value, table and clause of every row the constants were built from
+//! (read from the Rev 01.38 PDF and updated to Rev 01.59 with errata 1.8 on 2026-12-23: Part 2 Tables 6, 7, 16 to
 //! 21, 25, 27 and 28 for the second). Every test here compares the crate against that file, so a changed value in
 //! `src/constants.rs` fails. `src/constants.rs` is generated from that file: `python tools/gen_constants.py` rewrites it
 //! and `python tools/gen_constants.py --check` fails when the two disagree (it needs Python and rustfmt, so it is not a
@@ -14,7 +14,7 @@ use tpmkit::constants::{
     ResponseCode, ResponseModifier, SessionType, StartupType, StructureTag, spec,
 };
 
-const CSV: &str = include_str!("data/constants-01.38.csv");
+const CSV: &str = include_str!("data/constants-01.59.csv");
 
 /// (name, value text, table, clause)
 fn rows(table: &str) -> Vec<(&'static str, &'static str, &'static str)> {
@@ -137,7 +137,7 @@ fn assert_table_named(
 #[test]
 fn algorithm_ids_equal_the_table() {
     let all: Vec<(i64, &str)> = Alg::ALL.iter().map(|(a, n)| (i64::from(a.0), *n)).collect();
-    assert_table("TPM_ALG_ID", 36, &all, |v| {
+    assert_table("TPM_ALG_ID", 40, &all, |v| {
         Alg(u16::try_from(v).unwrap()).name()
     });
 }
@@ -159,7 +159,7 @@ fn command_codes_equal_the_table() {
         .iter()
         .map(|(a, n)| (i64::from(a.0), *n))
         .collect();
-    assert_table("TPM_CC", 116, &all, |v| {
+    assert_table("TPM_CC", 123, &all, |v| {
         CommandCode(u32::try_from(v).unwrap()).name()
     });
 }
@@ -170,7 +170,7 @@ fn capabilities_equal_the_table() {
         .iter()
         .map(|(a, n)| (i64::from(a.0), *n))
         .collect();
-    assert_table("TPM_CAP", 13, &all, |v| {
+    assert_table("TPM_CAP", 14, &all, |v| {
         Capability(u32::try_from(v).unwrap()).name()
     });
 }
@@ -224,7 +224,7 @@ fn spot_values_from_the_standard() {
     assert_eq!(EccCurve::NIST_P256.0, 0x0003);
     assert_eq!(CommandCode::STARTUP.0, 0x0000_0144);
     assert_eq!(CommandCode::CREATE_LOADED.0, 0x0000_0191);
-    assert_eq!(CommandCode::LAST.0, 0x0000_0193);
+    assert_eq!(CommandCode::LAST.0, 0x0000_0198);
     assert_eq!(CommandCode::VENDOR_TCG_TEST.0, CommandCode::CC_VEND.0);
     assert_eq!(Capability::TPM_PROPERTIES.0, 6);
     assert_eq!(Property::MANUFACTURER.0, 0x105);
@@ -252,12 +252,12 @@ fn unknown_values_are_data_not_errors() {
     assert_eq!(Alg::from(0x0001), Alg::RSA);
     assert_eq!(CommandCode(0x0000_01A5).name(), None); // a later revision's code
     assert_eq!(CommandCode(0xFFFF_FFFF).raw(), 0xFFFF_FFFF);
-    assert_eq!(EccCurve(0x0040).name(), None); // curve added after 01.38
+    assert_eq!(EccCurve(0x0040).name(), None); // curve added after 01.59
     assert_eq!(format!("{:?}", Alg(0x7777)), "Alg(0x7777)");
     assert_eq!(format!("{:?}", Alg::RSA), "Alg(TPM_ALG_RSA)");
     // A sentinel-only value is not a name.
-    assert_eq!(Capability(0x9).name(), Some("TPM_CAP_AUTH_POLICIES"));
-    assert_eq!(Capability::LAST.name(), Some("TPM_CAP_AUTH_POLICIES"));
+    assert_eq!(Capability(0xA).name(), Some("TPM_CAP_ACT"));
+    assert_eq!(Capability::LAST.name(), Some("TPM_CAP_ACT"));
 }
 
 fn kinds(letters: &str) -> AlgKinds {
@@ -282,7 +282,7 @@ fn kinds(letters: &str) -> AlgKinds {
 #[test]
 fn algorithm_classification_equals_the_table() {
     let classes = rows("TPM_ALG_ID.class");
-    assert_eq!(classes.len(), 32);
+    assert_eq!(classes.len(), 36);
     for (name, text, _) in classes {
         let alg = Alg::ALL
             .iter()
@@ -475,7 +475,7 @@ table_test!(ea_operands_equal_the_table, "TPM_EO", 12, EaOperand, u16);
 table_test!(
     structure_tags_equal_the_table,
     "TPM_ST",
-    17,
+    18,
     StructureTag,
     u16
 );
@@ -488,11 +488,11 @@ table_test!(
     PlatformSpecific,
     u32
 );
-table_test!(handle_types_equal_the_table, "TPM_HT", 9, HandleType, u8);
+table_test!(handle_types_equal_the_table, "TPM_HT", 10, HandleType, u8);
 table_test!(
     permanent_handles_equal_the_table,
     "TPM_RH",
-    18,
+    20,
     PermanentHandle,
     u32
 );
@@ -669,10 +669,10 @@ fn handle_types_and_permanent_handles_agree() {
     assert_eq!(PermanentHandle::ENDORSEMENT.0, 0x4000_000B);
     assert_eq!(PermanentHandle::PLATFORM.0, 0x4000_000C);
     assert_eq!(PermanentHandle::AUTH_FF.0, 0x4000_010F);
-    // FIRST and SRK share a value, and so do LAST and AUTH_FF; sentinels are not names.
+    // FIRST and SRK share a value, and so do LAST and ACT_F; sentinels are not names.
     assert_eq!(PermanentHandle::FIRST, PermanentHandle::SRK);
     assert_eq!(PermanentHandle::FIRST.name(), Some("TPM_RH_SRK"));
-    assert_eq!(PermanentHandle::LAST.name(), Some("TPM_RH_AUTH_FF"));
+    assert_eq!(PermanentHandle::LAST.name(), Some("TPM_RH_ACT_F"));
     assert_eq!(PermanentHandle(0x4000_000E).name(), None);
 }
 
@@ -727,5 +727,5 @@ fn specification_values_equal_the_table() {
     // Independent of the CSV: 0xFF followed by "TCG" (6.2), and ASCII "2.0" with a null terminator (Table 6).
     assert_eq!(spec::GENERATED_VALUE.to_be_bytes(), *b"\xffTCG");
     assert_eq!(spec::FAMILY.to_be_bytes(), *b"2.0\0");
-    assert_eq!(spec::VERSION, 138);
+    assert_eq!(spec::VERSION, 159);
 }

@@ -1,6 +1,6 @@
 //! Command and response framing: the octets around a command's or response's parameters.
 //!
-//! Basis, all Rev 01.38 (baseline D2, with errata 1.16 not affecting these clauses):
+//! Basis, all Rev 01.59 (baseline D2, errata 1.8), first read in 01.38 and compared on 2026-12-23:
 //!
 //! - Part 1 clause 18 (`docs/notes/read-part1-core.md` 5.1 and 5.2): a command is a header, the handle area, then, only
 //!   when the tag says sessions, `authorizationSize` and the authorization area, then the parameters. A response is a
@@ -11,7 +11,7 @@
 //!   session blocks) and Table 11 (response: tag 2, `responseSize` 4, `responseCode` 4, handle 4, `parameterSize` 4,
 //!   parameters, then the session blocks). Part 2 Table 19 gives the tag values and says `TPM_ST` is a `UINT16`;
 //!   Part 2 Table 5 makes `authorizationSize` and `parameterSize` `UINT32`; Part 2 Table 32 makes `TPMA_SESSION` a
-//!   `UINT8`; Part 2 Tables 124 and 125 give the two authorization structures.
+//!   `UINT8`; Part 2 Tables 134 and 135 give the two authorization structures.
 //! - Part 1 18.5: both size fields exclude their own four octets; `authorizationSize` has a stated minimum of 9 and
 //!   `parameterSize` may be zero. Part 2 6.6.1: an error response is a tag, a `responseSize` of 10 and a non-success
 //!   code, and nothing else.
@@ -70,7 +70,7 @@ impl fmt::Debug for Tag {
     }
 }
 
-/// The two tags a command defined by the specification uses (Part 2 Table 68, `TPMI_ST_COMMAND_TAG`), and the two a
+/// The two tags a command defined by the specification uses (Part 2 Table 73, `TPMI_ST_COMMAND_TAG`), and the two a
 /// successful response uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SessionsTag {
@@ -208,7 +208,7 @@ impl std::error::Error for FramingError {
 /// Octets of the header of a command or response: tag, size, code (Part 1 Tables 9 and 11).
 pub const HEADER_LEN: usize = 10;
 
-/// One authorization block of a command (Part 2 Table 124, `TPMS_AUTH_COMMAND`).
+/// One authorization block of a command (Part 2 Table 134, `TPMS_AUTH_COMMAND`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AuthorizationCommand<'a> {
     /// `sessionHandle`.
@@ -235,7 +235,7 @@ impl fmt::Debug for AuthorizationCommand<'_> {
     }
 }
 
-/// One authorization block of a response (Part 2 Table 125, `TPMS_AUTH_RESPONSE`): no session handle.
+/// One authorization block of a response (Part 2 Table 135, `TPMS_AUTH_RESPONSE`): no session handle.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AuthorizationResponse<'a> {
     /// `nonce`, possibly empty.
