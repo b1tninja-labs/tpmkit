@@ -17,6 +17,8 @@
 //! |---|---|---|
 //! | `PCR_FIRST` | `0x0000_0000` | [`PcrHandle::index`] is the PCR number (Part 2 7.5 NOTE: PCR0 is handle value 0) |
 //! | `NV_INDEX_FIRST` .. `NV_INDEX_LAST` | `0x0100_0000` .. `0x01FF_FFFF` | every [`NvIndexHandle`] |
+//! | `NV_AC_FIRST` .. `NV_AC_LAST` (01.59) | `0x01D0_0000` .. `0x01D0_FFFF` | [`NvIndexHandle::is_ac_alias`] |
+//! | `AC_FIRST` .. `AC_LAST` (01.59) | `0x9000_0000` .. `0x9000_FFFF` | [`AcHandle::in_table_range`] |
 //! | `HMAC_SESSION_FIRST` | `0x0200_0000` | the MSO of [`HmacSessionHandle`] |
 //! | `POLICY_SESSION_FIRST` | `0x0300_0000` | the MSO of [`PolicySessionHandle`] |
 //! | `PERMANENT_FIRST` .. `PERMANENT_LAST` | `TPM_RH_FIRST` .. `TPM_RH_LAST` (`0x4000_0000` .. `0x4000_011F` in Rev 01.59) | [`PermanentValueHandle::in_table_range`] |
@@ -25,8 +27,11 @@
 //! | `PLATFORM_PERSISTENT` .. `+0x007F_FFFF` | `0x8180_0000` .. `0x81FF_FFFF` | [`PersistentRange::Platform`] |
 //! | Owner persistent (Part 2 7.3, in a sentence) | `0x8100_0000` .. `0x817F_FFFF` | [`PersistentRange::Owner`] |
 //!
-//! Table 29 of Rev 01.59 also has `HR_NV_AC` (`0x01D0_0000`, aliased NV indices for attached components); it is not in
-//! Rev 01.38, it does not change what an NV-index handle is, and it is not modelled. A permanent value outside
+//! Baseline Rev 01.59 (D2), Part 2 7.2 to 7.5 re-read 2026-12-23 against Rev 01.38. Differences from 01.38: Table 29 gains
+//! `HR_NV_AC` / `NV_AC_FIRST ..= NV_AC_LAST` (`0x01D0_0000 ..= 0x01D0_FFFF`, NV indices aliased to attached components, see
+//! [`NvIndexHandle::is_ac_alias`]) and `HR_AC` / `AC_FIRST ..= AC_LAST` (`0x9000_0000 ..= 0x9000_FFFF`, see
+//! [`AcHandle::in_table_range`]); Table 28 gains `TPM_RH_ACT_0` / `TPM_RH_ACT_F` and `TPM_RH_LAST` moves from `0x4000_010F` to
+//! `0x4000_011F`. Tables 27 and 3 and the owner persistent range are unchanged. A permanent value outside
 //! `TPM_RH_FIRST ..= TPM_RH_LAST` is still a [`PermanentValueHandle`] (unknown values are data, owner decision D2).
 //!
 //! # Names
@@ -41,12 +46,12 @@
 //!
 //! * [`PublicAreaInput`]: whether the hash input is the marshalled public area alone or the `TPM2B_PUBLIC` /
 //!   `TPM2B_NV_PUBLIC` form with its two-octet size in front. Parts 1 to 3 do not say in words
-//!   (`verify-flagged-items.md`, "Still ambiguous", item 1). The informative reference code of Part 4 (Rev 01.38 8.6.3.25,
-//!   8.6.3.26 and 8.4.5.13, read 2026-12-23) hashes the output of `TPMT_PUBLIC_Marshal` / `TPMS_NV_PUBLIC_Marshal` with no
+//!   (`verify-flagged-items.md`, "Still ambiguous", item 1). The informative reference code of Part 4 (Rev 01.59 8.6.3.24,
+//!   8.6.3.25 and 8.4.5.14, read 2026-12-23, identical in Rev 01.38 8.6.3.25, 8.6.3.26 and 8.4.5.13) hashes the output of `TPMT_PUBLIC_Marshal` / `TPMS_NV_PUBLIC_Marshal` with no
 //!   size, which supports [`PublicAreaInput::WithoutSizePrefix`]; the choice is left to the caller until the owner records
 //!   it.
 //! * [`QualifiedNameInput`]: Part 1 26.5 EXAMPLE 1 writes `QN_B = H_B(QN_A || NAME_B)` and EXAMPLE 2 writes
-//!   `QN_B = H_B(QN_P || H_B(B))`, a digest where example 1 has a Name. The reference code (Part 4 Rev 01.38 8.6.3.28)
+//!   `QN_B = H_B(QN_P || H_B(B))`, a digest where example 1 has a Name. The reference code (Part 4 Rev 01.59 8.6.3.26, same as 01.38 8.6.3.28)
 //!   hashes the parent's qualified Name and the child's Name, each as the whole `TPM2B_NAME` contents, nameAlg included, and
 //!   writes the result with the child's `nameAlg` in front; that is [`QualifiedNameInput::FullName`]. Both are offered.
 //!   Exactly the child side is varied; the parent's qualified Name is always hashed as given.
@@ -323,8 +328,36 @@ handle_kind! {
     PersistentHandle, Persistent
 }
 handle_kind! {
-    /// An attached component handle, `TPM_HT_AC` (Part 2 Table 27). Part 1 Table 3 gives no Name rule for it, so none is built.
+    /// An attached component handle, `TPM_HT_AC` (Part 2 Table 27). Part 1 Table 3 of Rev 01.59 still gives no Name rule for it,
+    /// so none is built.
     AcHandle, Ac
+}
+
+impl NvIndexHandle {
+    /// First NV index aliased to an attached component, `NV_AC_FIRST` (Rev 01.59 Part 2 Table 29).
+    pub const NV_AC_FIRST: u32 = 0x01D0_0000;
+    /// Last NV index aliased to an attached component, `NV_AC_LAST`.
+    pub const NV_AC_LAST: u32 = 0x01D0_FFFF;
+
+    /// Whether this index lies in `NV_AC_FIRST ..= NV_AC_LAST` (Part 1 42.5: an index defined there governs how a send to the
+    /// attached component may be authorized). It is still an ordinary NV index with an ordinary Name.
+    #[must_use]
+    pub const fn is_ac_alias(self) -> bool {
+        self.0 >= Self::NV_AC_FIRST && self.0 <= Self::NV_AC_LAST
+    }
+}
+
+impl AcHandle {
+    /// `AC_FIRST` (Rev 01.59 Part 2 Table 29).
+    pub const AC_FIRST: u32 = 0x9000_0000;
+    /// `AC_LAST`.
+    pub const AC_LAST: u32 = 0x9000_FFFF;
+
+    /// Whether the value lies in `AC_FIRST ..= AC_LAST`; outside it the value is still an AC-type handle, carried as data.
+    #[must_use]
+    pub const fn in_table_range(self) -> bool {
+        self.0 >= Self::AC_FIRST && self.0 <= Self::AC_LAST
+    }
 }
 
 impl PcrHandle {
@@ -704,7 +737,7 @@ impl fmt::Debug for Name {
     }
 }
 
-/// The qualified Name of a child object: `nameAlg || H_nameAlg(parent_qn || child)` (Part 1 26.5; Part 4 Rev 01.38 8.6.3.28),
+/// The qualified Name of a child object: `nameAlg || H_nameAlg(parent_qn || child)` (Part 1 26.5; Part 4 Rev 01.59 8.6.3.26),
 /// with `nameAlg` that of the child's Name.
 ///
 /// `parent_qn` is the parent's qualified Name, hashed as given. For a primary object the parent is a hierarchy and its

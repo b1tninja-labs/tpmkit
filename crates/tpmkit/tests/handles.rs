@@ -3,7 +3,7 @@
 //! Sources of the expected values:
 //!
 //! * **range edges and kinds**: Part 2 Table 27 (`TPM_HT`), Table 28 (`TPM_RH`), Table 29 (`TPM_HC`) and 7.3 (owner persistent
-//!   range), `pdftotext -raw` of `tpm2-r138-part2.pdf`, 2026-12-23; written here as literals, not read from `constants.rs`,
+//!   range), `pdftotext -raw` of `tpm2-r159-part2.pdf` (baseline Rev 01.59, D2; Tables 27 and 28 and 7.3 compared with `tpm2-r138-part2.pdf`), 2026-12-23; written here as literals, not read from `constants.rs`,
 //!   so a change to the constants and a change to the handle code cannot cancel.
 //! * **Names and qualified Names**: *constructed*. The public areas are arbitrary byte strings (this slice does not marshal
 //!   `TPMT_PUBLIC`), and each expected digest was computed once with Python's `hashlib` from the Table 3 / 26.5 formulas, an
@@ -204,6 +204,21 @@ fn persistent_ranges_equal_7_3_and_table_29() {
             .is_some()
     );
     assert!(PersistentHandle::new_in(0x8000_0000, PersistentRange::Owner).is_err());
+}
+
+#[test]
+fn attached_component_ranges_equal_table_29_of_01_59() {
+    // HR_NV_AC = (0x01 << 24) + 0xD00000; NV_AC_LAST = HR_NV_AC + 0xFFFF; AC_FIRST = 0x90 << 24; AC_LAST = AC_FIRST + 0xFFFF.
+    let nv = |v| NvIndexHandle::new(v).unwrap();
+    assert!(nv(0x01D0_0000).is_ac_alias());
+    assert!(nv(0x01D0_FFFF).is_ac_alias());
+    assert!(!nv(0x01CF_FFFF).is_ac_alias());
+    assert!(!nv(0x01D1_0000).is_ac_alias());
+    let ac = |v| AcHandle::new(v).unwrap();
+    assert!(ac(0x9000_0000).in_table_range());
+    assert!(ac(0x9000_FFFF).in_table_range());
+    assert!(!ac(0x9001_0000).in_table_range());
+    assert!(!ac(0x90FF_FFFF).in_table_range());
 }
 
 #[test]
