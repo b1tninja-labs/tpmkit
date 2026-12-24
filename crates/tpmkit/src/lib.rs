@@ -14,6 +14,7 @@ pub mod framing;
 pub mod handles;
 pub mod marshal;
 pub mod secret;
+pub mod structs;
 pub mod transport;
 
 /// The name of this crate, as Cargo knows it.
