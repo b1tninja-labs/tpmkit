@@ -8,6 +8,8 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod auth;
+pub mod commands;
 pub mod constants;
 pub mod crypto;
 pub mod framing;
