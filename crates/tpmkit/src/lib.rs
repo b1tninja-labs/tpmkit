@@ -13,6 +13,7 @@ pub mod crypto;
 pub mod framing;
 pub mod marshal;
 pub mod secret;
+pub mod structs;
 pub mod transport;
 
 /// The name of this crate, as Cargo knows it.
