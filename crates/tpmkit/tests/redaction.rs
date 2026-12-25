@@ -951,6 +951,9 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("CommitRequest", "y2"),        // the y-coordinate of a base point; s2 is in SecretBytes
     ("Qualifiers", "nonce_tpm, cp_hash_a, policy_ref"), // a session nonce, a command digest and a public reference
     ("Authorized", "timeout"), // TPM-specific expiry octets; the ticket beside it redacts itself
+    ("BoundDigest", "bytes"),       // a cpHash or nameHash: a digest of command parameters or Names
+    ("PolicyContext", "locality"),  // a TPMA_LOCALITY
+    ("PolicyStateError", "current"), // a TPMA_LOCALITY
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
