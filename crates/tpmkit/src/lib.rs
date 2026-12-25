@@ -16,6 +16,7 @@ pub mod framing;
 pub mod handles;
 pub mod marshal;
 pub mod secret;
+pub mod session;
 pub mod structs;
 pub mod transport;
 
