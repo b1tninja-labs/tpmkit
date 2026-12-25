@@ -1474,6 +1474,57 @@ impl fmt::Debug for ExpectedResponse {
     }
 }
 
+/// Commands whose first parameter is not a `TPM2B_` (Part 3 command tables), so no `decrypt` session applies (Part 1 21.1).
+const UNSIZED_COMMAND_FIRST: &[CommandCode] = &[
+    CommandCode::SHUTDOWN,
+    CommandCode::SELF_TEST,
+    CommandCode::INCREMENTAL_SELF_TEST,
+    CommandCode::ECC_PARAMETERS,
+    CommandCode::ENCRYPT_DECRYPT,
+    CommandCode::GET_RANDOM,
+    CommandCode::EC_EPHEMERAL,
+    CommandCode::SET_COMMAND_CODE_AUDIT_STATUS,
+    CommandCode::PCR_EXTEND,
+    CommandCode::PCR_READ,
+    CommandCode::PCR_ALLOCATE,
+    CommandCode::POLICY_OR,
+    CommandCode::POLICY_LOCALITY,
+    CommandCode::POLICY_COMMAND_CODE,
+    CommandCode::POLICY_NV_WRITTEN,
+    CommandCode::HIERARCHY_CONTROL,
+    CommandCode::CLEAR_CONTROL,
+    CommandCode::DICTIONARY_ATTACK_PARAMETERS,
+    CommandCode::PP_COMMANDS,
+    CommandCode::SET_ALGORITHM_SET,
+    CommandCode::FIRMWARE_READ,
+    CommandCode::EVICT_CONTROL,
+    CommandCode::CLOCK_SET,
+    CommandCode::CLOCK_RATE_ADJUST,
+    CommandCode::GET_CAPABILITY,
+    CommandCode::TEST_PARMS,
+    CommandCode::NV_SET_BITS,
+    CommandCode::NV_READ,
+    CommandCode::AC_GET_CAPABILITY,
+    CommandCode::ACT_SET_TIMEOUT,
+];
+
+/// Commands whose first response parameter is not a `TPM2B_`, so no `encrypt` session applies.
+const UNSIZED_RESPONSE_FIRST: &[CommandCode] = &[
+    CommandCode::INCREMENTAL_SELF_TEST,
+    CommandCode::ECC_PARAMETERS,
+    CommandCode::EVENT_SEQUENCE_COMPLETE,
+    CommandCode::VERIFY_SIGNATURE,
+    CommandCode::SIGN,
+    CommandCode::PCR_EVENT,
+    CommandCode::PCR_READ,
+    CommandCode::PCR_ALLOCATE,
+    CommandCode::FIELD_UPGRADE_DATA,
+    CommandCode::READ_CLOCK,
+    CommandCode::GET_CAPABILITY,
+    CommandCode::AC_GET_CAPABILITY,
+    CommandCode::AC_SEND,
+];
+
 /// The data octets of the `TPM2B_` that a parameter area starts with.
 fn first_sized(parameters: &[u8]) -> Result<core::ops::Range<usize>, SessionError> {
     let not_sized = SessionError::ParameterNotSized {
@@ -1626,6 +1677,14 @@ pub fn authorize_command<C: Crypto + ?Sized>(
     entries: &mut [SessionEntry<'_, '_>],
 ) -> Result<ProtectedCommand, SessionError> {
     let (decrypt, encrypt) = arrange(entries)?;
+    // The first two octets alone cannot tell a size from the start of some other parameter.
+    if (decrypt.is_some() && UNSIZED_COMMAND_FIRST.contains(&command.code))
+        || (encrypt.is_some() && UNSIZED_RESPONSE_FIRST.contains(&command.code))
+    {
+        return Err(SessionError::ParameterNotSized {
+            len: command.parameters.len(),
+        });
+    }
     let data = match decrypt {
         Some(_) => Some(first_sized(command.parameters)?),
         None => None,

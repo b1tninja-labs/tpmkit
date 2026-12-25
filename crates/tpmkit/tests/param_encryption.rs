@@ -1011,3 +1011,34 @@ fn debug_output_holds_no_parameters() {
         "0xDE 0xAD of the clear parameters"
     );
 }
+
+#[test]
+fn a_command_without_a_sized_first_parameter_takes_no_parameter_encryption() {
+    let a = auth();
+    let mut x = session(1, SessionSymmetric::Xor { hash: Alg::SHA256 });
+    // EncryptDecrypt starts with `decrypt` and `mode`: two zero octets would pass for an empty buffer
+    for (code, decrypt, encrypt) in [
+        (CommandCode::ENCRYPT_DECRYPT, true, false),
+        (CommandCode::PCR_EXTEND, true, false),
+        (CommandCode::READ_CLOCK, false, true),
+    ] {
+        let names = [name()];
+        let parameters = [0u8, 0, 0, 0x10];
+        let refused = authorize_command(
+            &mut TestCrypto::new(),
+            knobs(),
+            &CommandParts {
+                code,
+                names: &names,
+                parameters: &parameters,
+            },
+            &mut [entry(&mut x, authorization(&a), decrypt, encrypt)],
+        );
+        assert_eq!(
+            refused.map(|_| ()),
+            Err(SessionError::ParameterNotSized { len: 4 }),
+            "{code:?}"
+        );
+        assert_eq!(x.session.state(), SessionState::Ready);
+    }
+}
