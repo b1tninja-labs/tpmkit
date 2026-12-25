@@ -362,9 +362,10 @@ pub struct PolicySession {
     kind: SessionKind,
     alg: Alg,
     digest: PolicyDigest,
-    command_code: Option<CommandCode>,
+    pub(crate) command_code: Option<CommandCode>,
     auth: AuthRequirement,
     pcr_update_counter: Option<u32>,
+    pub(crate) context: crate::policy_state::PolicyContext,
 }
 
 impl PolicySession {
@@ -389,6 +390,7 @@ impl PolicySession {
             command_code: None,
             auth: AuthRequirement::None,
             pcr_update_counter: None,
+            context: crate::policy_state::PolicyContext::default(),
         })
     }
 
@@ -426,6 +428,25 @@ impl PolicySession {
     #[must_use]
     pub const fn pcr_update_counter(&self) -> Option<u32> {
         self.pcr_update_counter
+    }
+
+    /// The context values of a new session again, the kind and hash kept (`TPM2_PolicyRestart`).
+    pub(crate) fn reset(&mut self) {
+        self.digest = PolicyDigest::zero(self.digest.len);
+        self.command_code = None;
+        self.auth = AuthRequirement::None;
+        self.pcr_update_counter = None;
+        self.context = crate::policy_state::PolicyContext::default();
+    }
+
+    /// `H(policyDigest_old || parts)` becomes the digest.
+    pub(crate) fn advance<C: Crypto + ?Sized>(
+        &mut self,
+        c: &C,
+        parts: &[&[u8]],
+    ) -> Result<(), PolicyError> {
+        self.digest = self.extend(c, parts)?;
+        Ok(())
     }
 
     fn extend<C: Crypto + ?Sized>(
@@ -705,7 +726,7 @@ impl PolicySession {
 /// Frame a command whose only handle is the policy session. With no authorization blocks the tag is
 /// `TPM_ST_NO_SESSIONS`; with some (an audit, decrypt or encrypt session, per the tag rows of the tables) it is
 /// `TPM_ST_SESSIONS`.
-fn frame(
+pub(crate) fn frame(
     out: &mut [u8],
     code: CommandCode,
     handles: &[u32],

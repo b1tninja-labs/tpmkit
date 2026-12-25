@@ -917,6 +917,9 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("RsaEncryptRequest", "label"), // the OAEP label, a public parameter; the message is in SecretBytes
     ("EccCurveDetail", "p, a, b, g_x, g_y, n, h"), // the registry numbers of a curve
     ("CommitRequest", "y2"),        // the y-coordinate of a base point; s2 is in SecretBytes
+    ("BoundDigest", "bytes"),       // a cpHash or nameHash: a digest of command parameters or Names
+    ("PolicyContext", "locality"),  // a TPMA_LOCALITY
+    ("PolicyStateError", "current"), // a TPMA_LOCALITY
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
