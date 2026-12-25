@@ -15,10 +15,10 @@
 //!
 //! **Checks before sending.** Each request is checked against the key's public area, so a use the TPM would refuse is a
 //! typed [`OperateError`] and no octet goes out. The TPM stays the authority: a public area the caller read wrongly
-//! only changes which side reports the error. Three refusals are this crate's own, not the specification's: a signing
-//! request with no scheme from either side (there is no hash to check the digest against), the digest-size check of
-//! `TPM2_VerifySignature` (the text states the size rule for `TPM2_Sign` only), and a returned signature whose algorithm
-//! or hash is not the one asked for.
+//! only changes which side reports the error. Two refusals are this crate's own, not the specification's: a signing
+//! request with no scheme from either side (there is no hash to check the digest against), and a returned signature whose
+//! algorithm or hash is not the one asked for. `TPM2_VerifySignature` checks the digest length for RSASSA only, as the
+//! reference code does.
 //!
 //! **Authorization.** A builder takes the authorization blocks as [`AuthorizationCommand`]s, so a password
 //! ([`PasswordAuthorization::block`]) and a session both fit. `parse_response` is for password authorization: it checks
@@ -36,7 +36,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::auth::{PasswordAuthorization, check_password_response};
+use crate::auth::{PasswordAuthorization, check_password_response, has_extra_password};
 use crate::commands::{CommandLimits, ResponseError, success_response};
 use crate::constants::{Alg, CommandCode, PermanentHandle, StructureTag};
 use crate::framing::{AuthorizationCommand, FramingError, SessionsTag, build_command};
@@ -167,6 +167,8 @@ pub enum OperateError {
     LabelNotTerminated,
     /// A command that needs authorization was given no block.
     MissingAuthorization,
+    /// A password authorization beyond the key's (a password can do nothing but authorize a handle).
+    ExtraAuthorization,
     /// A NULL signature was given to verify, or returned by `TPM2_Sign`.
     NullSignature,
     /// The returned signature is not of the algorithm and hash asked for.
@@ -255,6 +257,7 @@ impl fmt::Display for OperateError {
             }
             Self::LabelNotTerminated => f.write_str("the label does not end in a zero octet"),
             Self::MissingAuthorization => f.write_str("the command needs an authorization"),
+            Self::ExtraAuthorization => f.write_str("a password that authorizes no handle"),
             Self::NullSignature => f.write_str("NULL signature"),
             Self::SignatureSchemeMismatch { expected, got } => write!(
                 f,
@@ -308,6 +311,9 @@ fn build_authorized(
 ) -> Result<usize, OperateError> {
     if authorizations.is_empty() {
         return Err(OperateError::MissingAuthorization);
+    }
+    if has_extra_password(authorizations, 1) {
+        return Err(OperateError::ExtraAuthorization);
     }
     Ok(build_command(
         out,
@@ -619,7 +625,7 @@ impl VerifyRequest<'_> {
     /// Check the request against the key.
     ///
     /// # Errors
-    /// The key, signature and digest-size errors of [`OperateError`].
+    /// The key and signature errors of [`OperateError`], and for RSASSA the digest-size errors.
     pub fn check(&self) -> Result<(), OperateError> {
         let key = self.public.body.algorithm();
         if key == Alg::KEYEDHASH {
@@ -640,7 +646,12 @@ impl VerifyRequest<'_> {
         if !fits {
             return Err(OperateError::SchemeNotForKey { scheme });
         }
-        require_digest(hash, self.digest)
+        // Only the RSASSA decoding of the reference code compares the digest length with the hash (Part 4 code,
+        // `RSASSA_Decode`); ECDSA adjusts any length to the curve order (`EcdsaDigest`) and `PssDecode` hashes it as is.
+        if matches!(self.signature, Signature::Rsassa(_)) {
+            require_digest(hash, self.digest)?;
+        }
+        Ok(())
     }
 
     /// Build the command, with the no-sessions tag.

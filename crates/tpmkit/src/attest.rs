@@ -10,6 +10,7 @@
 //!   over `attestationData`; the size field of the `TPM2B_ATTEST` is not signed.
 //! - Part 1 17.5 (order of the selected PCR), 31.2 (the standard structure), 31.4 (qualifying data as a nonce).
 //! - Errata 1.8 clause 3.2.1.3: a verifier should always ensure `sensitiveDataOrigin` is SET for an attested object.
+//! - Part 1 25.2 and Part 2 8.3.3.2, 8.3.3.5: that attribute is evidence only with `fixedTPM` SET ([`OriginCheck`]).
 //!
 //! # What a check does and does not establish
 //!
@@ -30,6 +31,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
+use crate::auth::has_extra_password;
 use crate::commands::{CommandLimits, PcrSelection, ResponseError, success_response};
 use crate::constants::{Alg, CommandCode, StructureTag, spec};
 use crate::crypto::{Crypto, CryptoError, MAX_DIGEST_SIZE};
@@ -176,6 +178,23 @@ pub enum AttestError {
     QualifiedName,
     /// `sensitiveDataOrigin` is CLEAR in the public area (errata 1.8 clause 3.2.1.3).
     NotSensitiveDataOrigin,
+    /// `fixedTPM` is CLEAR in the public area, so `sensitiveDataOrigin` is no evidence of where the key came from (Part 2
+    /// 8.3.3.5, NOTE 1).
+    NotFixedTpm,
+    /// Fewer authorization blocks than the command has handles that need one.
+    MissingAuthorization {
+        /// How many the command needs.
+        required: usize,
+        /// How many were given.
+        given: usize,
+    },
+    /// A password authorization beyond the handles that need one.
+    ExtraAuthorization {
+        /// How many the command needs.
+        required: usize,
+        /// How many authorizations were given.
+        given: usize,
+    },
 }
 
 macro_rules! from {
@@ -234,6 +253,14 @@ impl fmt::Display for AttestError {
             Self::NotSensitiveDataOrigin => {
                 f.write_str("sensitiveDataOrigin is CLEAR in the certified public area")
             }
+            Self::NotFixedTpm => f.write_str("fixedTPM is CLEAR in the certified public area"),
+            Self::MissingAuthorization { required, given } => {
+                write!(f, "{required} authorizations needed, {given} given")
+            }
+            Self::ExtraAuthorization { required, given } => write!(
+                f,
+                "{required} authorizations needed, {given} given with a password among the extra ones"
+            ),
         }
     }
 }
@@ -282,10 +309,25 @@ pub fn certify_parameters(
     Ok(out)
 }
 
+fn check_authorizations(
+    authorizations: &[AuthorizationCommand<'_>],
+    required: usize,
+) -> Result<(), AttestError> {
+    let given = authorizations.len();
+    if given < required {
+        return Err(AttestError::MissingAuthorization { required, given });
+    }
+    if has_extra_password(authorizations, required) {
+        return Err(AttestError::ExtraAuthorization { required, given });
+    }
+    Ok(())
+}
+
 /// Build `TPM2_Quote` (Table 90): handle `signHandle`, which takes one authorization of the USER role.
 ///
 /// # Errors
-/// As [`quote_parameters`], and the errors of [`build_command`].
+/// As [`quote_parameters`], [`AttestError::MissingAuthorization`], [`AttestError::ExtraAuthorization`], and the errors of
+/// [`build_command`].
 pub fn build_quote(
     out: &mut [u8],
     sign_handle: Handle,
@@ -295,6 +337,7 @@ pub fn build_quote(
     authorizations: &[AuthorizationCommand<'_>],
     limits: &AttestLimits,
 ) -> Result<usize, AttestError> {
+    check_authorizations(authorizations, 1)?;
     let parameters = quote_parameters(qualifying_data, scheme, selection, limits)?;
     Ok(build_command(
         out,
@@ -311,7 +354,8 @@ pub fn build_quote(
 /// (authorization 2, USER role).
 ///
 /// # Errors
-/// As [`certify_parameters`], and the errors of [`build_command`].
+/// As [`certify_parameters`], [`AttestError::MissingAuthorization`], [`AttestError::ExtraAuthorization`], and the errors
+/// of [`build_command`].
 pub fn build_certify(
     out: &mut [u8],
     object_handle: Handle,
@@ -321,6 +365,7 @@ pub fn build_certify(
     authorizations: &[AuthorizationCommand<'_>],
     limits: &AttestLimits,
 ) -> Result<usize, AttestError> {
+    check_authorizations(authorizations, 2)?;
     let parameters = certify_parameters(qualifying_data, scheme, limits)?;
     Ok(build_command(
         out,
@@ -542,10 +587,14 @@ pub enum QualifiedNameCheck<'a> {
     NotChecked,
 }
 
-/// Whether `sensitiveDataOrigin` of the certified object is required.
+/// Whether the certified object must have been generated in the TPM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OriginCheck {
-    /// SET is required, as errata 1.8 tells a verifier: the TPM generated the sensitive data.
+    /// `sensitiveDataOrigin` SET, as errata 1.8 tells a verifier, **and** `fixedTPM` SET: the TPM generated the sensitive
+    /// data. The first alone proves nothing: it is checked only at creation and may have any setting on an imported
+    /// object (Part 1 25.2), and it is authoritative only when `fixedTPM` is SET (Part 2 8.3.3.5, NOTE 1); an imported
+    /// object has `fixedTPM` CLEAR (Part 2 8.3.3.2). A duplicable key the TPM did generate is refused too: showing its
+    /// origin takes its ancestors, which this crate does not judge.
     Require,
     /// Not required: an imported or caller-supplied key is accepted.
     NotChecked,
@@ -665,6 +714,10 @@ pub fn check_quote<'a, C: Crypto + ?Sized>(
     // A value of the wrong size would move the boundaries inside the concatenation without changing its digest.
     let mut index = 0;
     for bank in expected.selection {
+        // A bank with no PCR selected has no value to measure, and the caller's backend need not implement its hash.
+        if bank.selected() == 0 {
+            continue;
+        }
         let size = crypto.digest_size(bank.hash)?;
         for _ in 0..bank.selected() {
             if expected.pcr_values[index].len() != size {
@@ -686,9 +739,10 @@ pub fn check_quote<'a, C: Crypto + ?Sized>(
 }
 
 /// Check a certification: the signature (by `verify`), `magic`, `type`, the qualifying data, the signer, the certified
-/// Name against the Name computed from the public area, the qualified Name, and `sensitiveDataOrigin`.
+/// Name against the Name computed from the public area, the qualified Name, and (unless waived) `sensitiveDataOrigin` and
+/// `fixedTPM`.
 ///
-/// What the certified key is good for is in the rest of its public area (`fixedTPM`, `restricted`, its policy): the
+/// What the certified key is good for is in the rest of its public area (`restricted`, its policy): the
 /// caller judges that.
 ///
 /// # Errors
@@ -738,6 +792,10 @@ pub fn check_certify<'a, C: Crypto + ?Sized>(
         && !attributes.contains(ObjectAttributes::SENSITIVE_DATA_ORIGIN)
     {
         return Err(AttestError::NotSensitiveDataOrigin);
+    }
+    if expected.origin == OriginCheck::Require && !attributes.contains(ObjectAttributes::FIXED_TPM)
+    {
+        return Err(AttestError::NotFixedTpm);
     }
     Ok(attest)
 }

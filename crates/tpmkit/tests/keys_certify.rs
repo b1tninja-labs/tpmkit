@@ -324,3 +324,48 @@ fn every_truncation_and_tampered_octet_is_refused() {
         );
     }
 }
+
+#[test]
+fn origin_is_not_evidence_without_fixed_tpm() {
+    const FIXED_TPM: u32 = 1 << 1;
+    const FIXED_PARENT: u32 = 1 << 4;
+    // What an imported key may look like: sensitiveDataOrigin SET, fixedTPM and fixedParent CLEAR.
+    let mut held = Held::new();
+    held.public = public_area(ATTRIBUTES & !(FIXED_TPM | FIXED_PARENT));
+    let signed = certify_attest(&held.public);
+    let mut e = held.expectation();
+    assert_eq!(check(&signed, &e), Err(AttestError::NotFixedTpm));
+    e.origin = OriginCheck::NotChecked;
+    assert_eq!(check(&signed, &e), Ok(()));
+}
+
+#[test]
+fn certify_needs_both_authorizations() {
+    let auth = AuthValue::from_raw(Vec::new());
+    let block = PasswordAuthorization::new(&auth).block();
+    let build = |blocks: &[_]| {
+        let mut out = [0u8; 128];
+        build_certify(
+            &mut out,
+            Handle(0x8000_0001),
+            Handle(0x8100_0001),
+            NONCE,
+            SigScheme::Null,
+            blocks,
+            &limits(),
+        )
+    };
+    for given in 0..2 {
+        assert_eq!(
+            build(&[block, block][..given]),
+            Err(AttestError::MissingAuthorization { required: 2, given })
+        );
+    }
+    assert_eq!(
+        build(&[block, block, block]),
+        Err(AttestError::ExtraAuthorization {
+            required: 2,
+            given: 3
+        })
+    );
+}

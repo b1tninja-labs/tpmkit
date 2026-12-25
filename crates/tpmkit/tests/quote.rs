@@ -16,7 +16,7 @@ use tpmkit::attest::{
 use tpmkit::auth::{AuthValue, PasswordAuthorization};
 use tpmkit::commands::PcrSelection;
 use tpmkit::constants::{Alg, StructureTag};
-use tpmkit::crypto::Crypto;
+use tpmkit::crypto::{Crypto, CryptoError};
 use tpmkit::handles::{Handle, Name};
 use tpmkit::structs::Signature;
 
@@ -157,11 +157,12 @@ fn builds_the_quote_command() {
         &[],
         SigScheme::Rsassa(Alg::SHA256),
         &[],
-        &[],
+        &[PasswordAuthorization::new(&auth).block()],
         &limits(),
     )
     .unwrap();
-    assert_eq!(&out[18..n], [0, 0, 0x00, 0x14, 0x00, 0x0B, 0, 0, 0, 0]);
+    // After the 14 octets of header and handle and the 13 of the authorization area.
+    assert_eq!(&out[27..n], [0, 0, 0x00, 0x14, 0x00, 0x0B, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -376,4 +377,135 @@ fn limits_bind() {
         Attest::parse(&signed, &l),
         Err(AttestError::Marshal(_))
     ));
+}
+
+#[test]
+fn quote_needs_exactly_the_signers_authorization() {
+    let auth = AuthValue::from_raw(Vec::new());
+    let block = PasswordAuthorization::new(&auth).block();
+    let build = |blocks: &[_]| {
+        let mut out = [0u8; 128];
+        build_quote(
+            &mut out,
+            Handle(0x8100_0001),
+            NONCE,
+            SigScheme::Null,
+            SELECTION,
+            blocks,
+            &limits(),
+        )
+    };
+    assert_eq!(
+        build(&[]),
+        Err(AttestError::MissingAuthorization {
+            required: 1,
+            given: 0
+        })
+    );
+    assert_eq!(
+        build(&[block, block]),
+        Err(AttestError::ExtraAuthorization {
+            required: 1,
+            given: 2
+        })
+    );
+}
+
+/// [`TestCrypto`] that also knows the size of a SHA-1 digest, for a bank whose hash is not the scheme's. It hashes only
+/// with SHA-256.
+struct WithSha1Size(TestCrypto);
+
+impl Crypto for WithSha1Size {
+    fn digest_size(&self, alg: Alg) -> Result<usize, CryptoError> {
+        if alg == Alg::SHA1 {
+            Ok(20)
+        } else {
+            self.0.digest_size(alg)
+        }
+    }
+    fn hash(&self, alg: Alg, parts: &[&[u8]], out: &mut [u8]) -> Result<(), CryptoError> {
+        self.0.hash(alg, parts, out)
+    }
+    fn hmac(
+        &self,
+        alg: Alg,
+        key: &[u8],
+        parts: &[&[u8]],
+        out: &mut [u8],
+    ) -> Result<(), CryptoError> {
+        self.0.hmac(alg, key, parts, out)
+    }
+    fn aes_encrypt_block(&self, key: &[u8], block: &mut [u8; 16]) -> Result<(), CryptoError> {
+        self.0.aes_encrypt_block(key, block)
+    }
+    fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
+        self.0.random(out)
+    }
+}
+
+/// Constructed quote of `selection` (the `TPML_PCR_SELECTION` octets) with the SHA-256 digest of `concatenated`.
+fn quote_of(selection: &[u8], concatenated: &[u8]) -> Vec<u8> {
+    let mut a = quote_attest();
+    a.truncate(unjudged().end);
+    a.extend_from_slice(selection);
+    tpm2b(&mut a, &sha256(concatenated));
+    a
+}
+
+#[test]
+fn bank_hashes_size_the_values_and_the_scheme_hash_digests_them() {
+    const OLD: [u8; 20] = [0x55; 20];
+    let banks = [
+        PcrSelection {
+            hash: Alg::SHA1,
+            select: &[0x01, 0, 0],
+        },
+        SELECTION[0],
+    ];
+    let signed = quote_of(
+        &[
+            0, 0, 0, 2, 0x00, 0x04, 3, 0x01, 0, 0, 0x00, 0x0B, 3, 0x81, 0, 0,
+        ],
+        &[&OLD[..], &PCR0, &PCR7].concat(),
+    );
+    let signer = signer();
+    let values: &[&[u8]] = &[&OLD, &PCR0, &PCR7];
+    let mut e = expectation(&signer);
+    e.selection = &banks;
+    e.pcr_values = values;
+    let check = |e: &QuoteExpectation<'_>| {
+        let p = parameters(&signed, &signature_bytes(&signed));
+        let a = parse_attestation_parameters(&p, &limits()).unwrap();
+        check_quote(&WithSha1Size(TestCrypto::new()), &a, e, &limits(), binding).map(|_| ())
+    };
+    assert_eq!(check(&e), Ok(()));
+    // Bank order is part of the selection, and of the order of the values.
+    let reversed = [banks[1], banks[0]];
+    let mut other = e;
+    other.selection = &reversed;
+    assert_eq!(check(&other), Err(AttestError::PcrSelection));
+    let misplaced: &[&[u8]] = &[&PCR0, &PCR7, &OLD];
+    e.pcr_values = misplaced;
+    assert_eq!(check(&e), Err(AttestError::PcrValueLength { index: 0 }));
+}
+
+#[test]
+fn a_bank_with_nothing_selected_needs_no_backend_support() {
+    let banks = [
+        PcrSelection {
+            hash: Alg::SM3_256,
+            select: &[0, 0, 0],
+        },
+        SELECTION[0],
+    ];
+    let signed = quote_of(
+        &[
+            0, 0, 0, 2, 0x00, 0x12, 3, 0, 0, 0, 0x00, 0x0B, 3, 0x81, 0, 0,
+        ],
+        &[PCR0, PCR7].concat(),
+    );
+    let signer = signer();
+    let mut e = expectation(&signer);
+    e.selection = &banks;
+    assert_eq!(check(&signed, &e), Ok(()));
 }
