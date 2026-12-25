@@ -14,9 +14,13 @@ use tpmkit::constants::EccCurve;
 use tpmkit::constants::{Alg, CommandCode, SessionType};
 use tpmkit::crypto::{Crypto, CryptoError, LABEL_ATH, SessionKdf, cfb_encrypt};
 use tpmkit::framing::{parse_command, parse_response};
-use tpmkit::handles::{Handle, Name, PolicySessionHandle};
+use tpmkit::handles::{Handle, Name, PersistentHandle, PolicySessionHandle};
 use tpmkit::marshal::{Limit, Reader, Writer};
-use tpmkit::object::{Creation, Hierarchy, ObjectCommand, ObjectLimits};
+use tpmkit::object::{Creation, Hierarchy, ObjectCommand, ObjectHandle, ObjectLimits};
+use tpmkit::object_extra::{
+    External, ExtraCommand, ExtraLimits, Parent, Sensitive, SensitiveKey, Template,
+    parse_unseal_parameters,
+};
 use tpmkit::operate::{EcdhRequest, OperateLimits, RsaDecryptRequest};
 use tpmkit::policy::build_policy_password;
 use tpmkit::secret::{Secret, SecretBytes};
@@ -447,6 +451,56 @@ fn object_commands_and_session_roles_are_never_shown() {
     });
 }
 
+#[test]
+fn private_areas_new_auth_values_and_unsealed_data_are_never_shown() {
+    let limits = ExtraLimits::unbounded();
+    let secret = || SecretBytes::new(CANARY.to_vec());
+    let area = Sensitive {
+        auth_value: secret(),
+        seed_value: secret(),
+        key: SensitiveKey::Ecc(secret()),
+    };
+    debug_is_clean(&area);
+    debug_is_clean(&area.key);
+    debug_is_clean(&External::KeyPair(&area));
+    let loaded = ExtraCommand::load_external(External::KeyPair(&area), &[], &limits).unwrap();
+    debug_is_clean(&loaded);
+
+    let object = ObjectHandle::Persistent(PersistentHandle::new(0x8100_0001).unwrap());
+    let changed =
+        ExtraCommand::object_change_auth(object, object, &canary_auth(), &limits).unwrap();
+    debug_is_clean(&changed);
+
+    let sensitive = SensitiveCreate {
+        user_auth: secret(),
+        data: secret(),
+    };
+    let created = ExtraCommand::create_loaded(
+        Parent::Hierarchy(Hierarchy::Owner),
+        &sensitive,
+        Template::Raw(&[]),
+        &limits,
+    )
+    .unwrap();
+    debug_is_clean(&created);
+
+    let mut sized = 32u16.to_be_bytes().to_vec();
+    sized.extend_from_slice(CANARY);
+    let data = parse_unseal_parameters(&sized, &limits).unwrap();
+    assert_eq!(data.expose(), CANARY);
+    debug_is_clean(&data);
+
+    let mut small = limits;
+    small.object.structs.sensitive_data = Limit::at_most(4);
+    error_is_clean(&parse_unseal_parameters(&sized, &small).unwrap_err());
+    let mut small = limits;
+    small.object.structs.ecc_parameter = Limit::at_most(4);
+    error_is_clean(
+        &ExtraCommand::load_external(External::KeyPair(&area), &[], &small).unwrap_err(),
+    );
+    error_is_clean(&changed.build(&mut [0u8; 20], &[], &limits).unwrap_err());
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -477,6 +531,7 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("CreatePrimaryResponse", "public_area"), // a public area
     ("ReadPublicResponse", "public_area"), // a public area
     ("PublicKeyComponents", "modulus, x, y"), // a public key
+    ("Template", "Raw"),          // a public template; derivation label and context are not secrets
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
@@ -497,6 +552,10 @@ const SECRET_HOLDERS: &[&str] = &[
     "Pending",
     "HmacSession",
     "ObjectCommand",
+    "Sensitive",
+    "SensitiveKey",
+    "ExtraCommand",
+    "UnsealedData",
 ];
 
 struct Item {

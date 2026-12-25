@@ -17,6 +17,7 @@ pub mod framing;
 pub mod handles;
 pub mod marshal;
 pub mod object;
+pub mod object_extra;
 pub mod operate;
 pub mod policy;
 pub mod secret;
