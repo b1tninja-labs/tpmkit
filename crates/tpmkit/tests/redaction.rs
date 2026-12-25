@@ -18,6 +18,7 @@ use tpmkit::framing::{parse_command, parse_response};
 use tpmkit::handles::{Handle, Name, PersistentHandle, PolicySessionHandle};
 use tpmkit::handles::PcrHandle;
 use tpmkit::handles::{Handle, Name, PolicySessionHandle};
+use tpmkit::hierarchy::{HierarchyAuth, HierarchyCommand, HierarchyLimits};
 use tpmkit::marshal::{Limit, Reader, Writer};
 use tpmkit::object::{Creation, Hierarchy, ObjectCommand, ObjectHandle, ObjectLimits};
 use tpmkit::object_extra::{
@@ -601,6 +602,31 @@ fn pcr_commands_and_saved_contexts_are_never_shown() {
     error_is_clean(&SavedContext::from_bytes(&octets, &limits).unwrap_err());
 }
 
+#[test]
+fn a_new_hierarchy_auth_value_is_never_shown() {
+    let limits = HierarchyLimits {
+        command: CommandLimits::unbounded(),
+        auth: Limit::at_most(32),
+    };
+    let target = HierarchyAuth::Hierarchy(Hierarchy::Owner);
+    let new = canary_auth();
+    let command = HierarchyCommand::change_auth(target, &new, &limits).unwrap();
+    debug_is_clean(&command);
+    let auth = canary_auth();
+    let sessions = [PasswordAuthorization::new(&auth)];
+    debug_is_clean(&command.password(&sessions).unwrap());
+    error_is_clean(
+        &command
+            .build(&mut [0u8; 20], &[sessions[0].block()], &limits)
+            .unwrap_err(),
+    );
+    let small = HierarchyLimits {
+        auth: Limit::at_most(4),
+        ..limits
+    };
+    error_is_clean(&HierarchyCommand::change_auth(target, &new, &small).unwrap_err());
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -664,6 +690,7 @@ const SECRET_HOLDERS: &[&str] = &[
     "NvCommand",
     "PcrCommand",
     "SavedContext",
+    "HierarchyCommand",
 ];
 
 struct Item {
