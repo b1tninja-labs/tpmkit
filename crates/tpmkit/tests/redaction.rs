@@ -14,9 +14,13 @@ use tpmkit::constants::EccCurve;
 use tpmkit::constants::{Alg, CommandCode, SessionType};
 use tpmkit::crypto::{Crypto, CryptoError, LABEL_ATH, SessionKdf, cfb_encrypt};
 use tpmkit::framing::{parse_command, parse_response};
-use tpmkit::handles::{Handle, Name, PolicySessionHandle};
+use tpmkit::handles::{Handle, Name, NvIndexHandle, PolicySessionHandle};
 use tpmkit::marshal::{Limit, Reader, Writer};
-use tpmkit::object::{Creation, Hierarchy, ObjectCommand, ObjectLimits};
+use tpmkit::nv::{
+    NvAttributes, NvAuthorizer, NvCommand, NvLimits, NvPublic, parse_empty_response,
+    parse_read_response,
+};
+use tpmkit::object::{Creation, Hierarchy, ObjectCommand, ObjectLimits, Provision};
 use tpmkit::operate::{EcdhRequest, OperateLimits, RsaDecryptRequest};
 use tpmkit::policy::build_policy_password;
 use tpmkit::secret::{Secret, SecretBytes};
@@ -447,6 +451,40 @@ fn object_commands_and_session_roles_are_never_shown() {
     });
 }
 
+#[test]
+fn nv_auth_values_and_data_are_never_shown() {
+    let limits = NvLimits::unbounded();
+    let index = NvIndexHandle::new(0x0150_0001).unwrap();
+    let auth = canary_auth();
+    let public = NvPublic {
+        nv_index: index,
+        name_alg: Alg::SHA256,
+        attributes: NvAttributes(NvAttributes::AUTHREAD | NvAttributes::AUTHWRITE),
+        auth_policy: Vec::new(),
+        data_size: 32,
+    };
+    for command in [
+        NvCommand::define_space(Provision::Owner, &auth, &public, &limits).unwrap(),
+        NvCommand::change_auth(index, &auth, &limits).unwrap(),
+        NvCommand::write(NvAuthorizer::Index, index, CANARY, 0, &limits).unwrap(),
+        NvCommand::extend(NvAuthorizer::Index, index, CANARY, &limits).unwrap(),
+    ] {
+        debug_is_clean(&command);
+        error_is_clean(&command.build(&mut [0u8; 8], &[], &limits).unwrap_err());
+    }
+
+    let mut sized = vec![0x80, 0x01, 0, 0, 0, 44, 0, 0, 0, 0, 0, 32];
+    sized.extend_from_slice(CANARY);
+    let response = parse_response(&sized, 0, &limits.command.framing).unwrap();
+    let tpmkit::framing::Response::Success(response) = response else {
+        panic!("not a success");
+    };
+    let data = parse_read_response(&response, &limits).unwrap();
+    assert_eq!(data.expose(), CANARY);
+    debug_is_clean(&data);
+    error_is_clean(&parse_empty_response(&response).unwrap_err());
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -477,6 +515,8 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("CreatePrimaryResponse", "public_area"), // a public area
     ("ReadPublicResponse", "public_area"), // a public area
     ("PublicKeyComponents", "modulus, x, y"), // a public key
+    ("NvPublic", "auth_policy"),  // the public area of an NV Index
+    ("NvReadPublicResponse", "public_area"), // the same, as received
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
@@ -497,6 +537,7 @@ const SECRET_HOLDERS: &[&str] = &[
     "Pending",
     "HmacSession",
     "ObjectCommand",
+    "NvCommand",
 ];
 
 struct Item {
