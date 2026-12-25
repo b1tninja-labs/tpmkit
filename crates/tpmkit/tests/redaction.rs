@@ -623,6 +623,75 @@ fn a_new_hierarchy_auth_value_is_never_shown() {
     error_is_clean(&HierarchyCommand::change_auth(target, &new, &small).unwrap_err());
 }
 
+#[test]
+fn credentials_wrapper_keys_and_duplicates_are_never_shown() {
+    let limits = tpmkit::credential::CredentialLimits::unbounded();
+    let secret = SecretBytes::new(CANARY.to_vec());
+    let wrapper = tpmkit::credential::InnerWrapper {
+        algorithm: Alg::AES,
+        key_bits: 256,
+        mode: Alg::CFB,
+        key: &secret,
+    };
+    debug_is_clean(&wrapper);
+
+    let object = ObjectHandle::Persistent(PersistentHandle::new(0x8100_0001).unwrap());
+    let name = Name::from_bytes(&[0x40, 0, 0, 1]).unwrap();
+    for command in [
+        tpmkit::credential::CredentialCommand::make_credential(object, &secret, &name, &limits)
+            .unwrap(),
+        tpmkit::credential::CredentialCommand::duplicate(object, None, Some(wrapper), &limits)
+            .unwrap(),
+        tpmkit::credential::CredentialCommand::import(
+            object,
+            Some(wrapper),
+            &[],
+            &secret,
+            &[],
+            &limits,
+        )
+        .unwrap(),
+        tpmkit::credential::CredentialCommand::rewrap(None, None, &secret, &name, &[], &limits)
+            .unwrap(),
+    ] {
+        debug_is_clean(&command);
+        error_is_clean(&command.build(&mut [0u8; 20], &[], &limits).unwrap_err());
+    }
+
+    let mut sized = 32u16.to_be_bytes().to_vec();
+    sized.extend_from_slice(CANARY);
+    let info = tpmkit::credential::parse_activate_credential_parameters(&sized, &limits).unwrap();
+    assert_eq!(info.expose(), CANARY);
+    debug_is_clean(&info);
+
+    // encryptionKeyOut and duplicate are canaries, outSymSeed is empty.
+    let mut parameters = [sized.clone(), sized.clone(), vec![0, 0]].concat();
+    let out = tpmkit::credential::parse_duplicate_parameters(&parameters, &limits).unwrap();
+    assert_eq!(out.duplicate.expose(), CANARY);
+    debug_is_clean(&out);
+    let mut small = limits;
+    small.object.structs.private_area = Limit::at_most(4);
+    error_is_clean(
+        &tpmkit::credential::parse_duplicate_parameters(&parameters, &small).unwrap_err(),
+    );
+    parameters.push(0);
+    error_is_clean(
+        &tpmkit::credential::parse_duplicate_parameters(&parameters, &limits).unwrap_err(),
+    );
+
+    // A Rewrap response: outDuplicate is a canary.
+    let mut reply = vec![0x80, 0x01, 0, 0, 0, 46, 0, 0, 0, 0];
+    reply.extend_from_slice(&sized);
+    reply.extend_from_slice(&[0, 0]);
+    let response = parse_response(&reply, 0, &limits.object.command.framing).unwrap();
+    let tpmkit::framing::Response::Success(response) = response else {
+        panic!("not a success");
+    };
+    let out = tpmkit::credential::parse_rewrap_response(&response, &limits).unwrap();
+    assert_eq!(out.duplicate.expose(), CANARY);
+    debug_is_clean(&out);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -687,6 +756,11 @@ const SECRET_HOLDERS: &[&str] = &[
     "PcrCommand",
     "SavedContext",
     "HierarchyCommand",
+    "InnerWrapper",
+    "CredentialCommand",
+    "CertInfo",
+    "DuplicateResponse",
+    "RewrapResponse",
 ];
 
 struct Item {

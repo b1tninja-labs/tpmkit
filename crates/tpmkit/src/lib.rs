@@ -13,6 +13,7 @@ pub mod auth;
 pub mod commands;
 pub mod constants;
 pub mod context;
+pub mod credential;
 pub mod crypto;
 pub mod framing;
 pub mod handles;
