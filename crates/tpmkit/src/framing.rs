@@ -354,11 +354,15 @@ fn blocks<'a, T>(
 }
 
 /// Check the declared size against the octets present, then against the caller's limit.
-fn check_total(declared: u32, actual: usize, limits: &FramingLimits) -> Result<(), FramingError> {
+fn check_declared_size(declared: u32, actual: usize) -> Result<(), FramingError> {
     let declared = to_usize(declared);
     if declared != actual {
         return Err(FramingError::SizeMismatch { declared, actual });
     }
+    Ok(())
+}
+
+fn check_total_limit(actual: usize, limits: &FramingLimits) -> Result<(), FramingError> {
     if !within(limits.total, actual) {
         return Err(MarshalError::SizeOutOfRange {
             size: actual,
@@ -367,6 +371,11 @@ fn check_total(declared: u32, actual: usize, limits: &FramingLimits) -> Result<(
         .into());
     }
     Ok(())
+}
+
+fn check_total(declared: u32, actual: usize, limits: &FramingLimits) -> Result<(), FramingError> {
+    check_declared_size(declared, actual)?;
+    check_total_limit(actual, limits)
 }
 
 fn check_parameters(len: usize, limits: &FramingLimits) -> Result<(), FramingError> {
@@ -409,7 +418,7 @@ pub fn build_command(
         });
     }
     check_parameters(parameters.len(), limits)?;
-    if !within(limits.authorizations, authorizations.len()) {
+    if tag == SessionsTag::Sessions && !within(limits.authorizations, authorizations.len()) {
         return Err(MarshalError::CountOutOfRange {
             count: authorizations.len(),
             limit: limits.authorizations,
@@ -606,13 +615,15 @@ pub fn parse_response<'a>(
     let raw_tag = Tag(r.u16()?);
     let size = r.u32()?;
     let code = ResponseCode(r.u32()?);
-    check_total(size, buf.len(), limits)?;
+    check_declared_size(size, buf.len())?;
     if !code.is_success() {
+        // The caller's `total` limit is tuned for success responses; it must not hide the TPM's error code.
         if buf.len() != HEADER_LEN {
             return Err(FramingError::ErrorResponseNotHeaderOnly { size: buf.len() });
         }
         return Ok(Response::Error(ErrorResponse { tag: raw_tag, code }));
     }
+    check_total_limit(buf.len(), limits)?;
     let tag = SessionsTag::from_tag(raw_tag).ok_or(FramingError::UnexpectedTag)?;
     let handles = HandleArea {
         raw: r.bytes(handle_area_len(handle_count)?)?,

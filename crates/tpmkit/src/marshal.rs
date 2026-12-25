@@ -265,7 +265,8 @@ impl<'a> Reader<'a> {
     /// result vector grows as elements decode, so a large declared count allocates nothing up front.
     ///
     /// # Errors
-    /// The count errors of [`Reader::count`], or whatever `element` returns. The cursor does not move on error.
+    /// The count errors of [`Reader::count`], whatever `element` returns, or [`MarshalError::SizedMismatch`] when an
+    /// element consumes no octets (every TPM list element is at least one octet). The cursor does not move on error.
     pub fn list<T, E: From<MarshalError>>(
         &mut self,
         limit: Limit,
@@ -276,7 +277,16 @@ impl<'a> Reader<'a> {
             let n = self.count(limit)?;
             let mut items = Vec::new();
             for _ in 0..n {
+                let before = self.pos;
                 items.push(element(self)?);
+                if self.pos == before {
+                    // An element that reads nothing would let a declared count drive an unbounded loop.
+                    return Err(MarshalError::SizedMismatch {
+                        declared: 1,
+                        consumed: 0,
+                    }
+                    .into());
+                }
             }
             Ok(items)
         })();

@@ -532,3 +532,39 @@ fn error_text_never_contains_input_bytes() {
     }
     assert!(text.contains("Truncated"));
 }
+
+#[test]
+fn count_over_limit_leaves_the_cursor_where_it_was() {
+    // Direct `count` (not through `list`, which restores the cursor itself): the cursor must not move on error.
+    let wire = [0xAA, 0, 0, 0, 9];
+    let mut r = Reader::new(&wire);
+    r.u8().unwrap();
+    assert!(matches!(
+        r.count(Limit::at_most(8)),
+        Err(MarshalError::CountOutOfRange { count: 9, .. })
+    ));
+    assert_eq!(r.position(), 1);
+    // A count that does not fit usize cannot occur on 32/64-bit targets; the truncated read is the other error arm.
+    let mut r = Reader::new(&[0, 0, 0]);
+    assert!(matches!(
+        r.count(Limit::at_most(8)),
+        Err(MarshalError::Truncated { .. })
+    ));
+    assert_eq!(r.position(), 0);
+}
+
+#[test]
+fn list_rejects_an_element_that_consumes_nothing() {
+    // A declared count of 2^32-1 with an unbounded limit and an element reader that reads nothing must not loop.
+    let wire = [0xFF, 0xFF, 0xFF, 0xFF, 0x01];
+    let mut r = Reader::new(&wire);
+    let got: Result<Vec<u64>, MarshalError> = r.list(Limit::at_most(usize::MAX), |_| Ok(7u64));
+    assert!(matches!(
+        got,
+        Err(MarshalError::SizedMismatch { consumed: 0, .. })
+    ));
+    assert_eq!(r.position(), 0);
+    // An element that does consume still works.
+    let mut r = Reader::new(&[0, 0, 0, 2, 5, 6]);
+    assert_eq!(r.list(Limit::at_most(4), |r| r.u8()), Ok(vec![5, 6]));
+}

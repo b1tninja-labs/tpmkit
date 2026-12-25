@@ -724,6 +724,14 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         },
     ),
     (
+        Alg::KEYEDHASH,
+        AlgClass {
+            kinds: AlgKinds(AlgKinds::HASH.0 | AlgKinds::OBJECT.0),
+            dependency: None,
+            status: Some(AlgStatus::Standard),
+        },
+    ),
+    (
         Alg::XOR,
         AlgClass {
             kinds: AlgKinds(AlgKinds::HASH.0 | AlgKinds::SYMMETRIC.0),
@@ -804,6 +812,14 @@ const CLASSES: &[(Alg, AlgClass)] = &[
         },
     ),
     (
+        Alg::OAEP,
+        AlgClass {
+            kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::ENCRYPTION.0 | AlgKinds::HASH.0),
+            dependency: Some(AlgDependency::Rsa),
+            status: Some(AlgStatus::Standard),
+        },
+    ),
+    (
         Alg::ECDSA,
         AlgClass {
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0),
@@ -817,6 +833,24 @@ const CLASSES: &[(Alg, AlgClass)] = &[
             kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::METHOD.0),
             dependency: Some(AlgDependency::Ecc),
             status: Some(AlgStatus::Standard),
+        },
+    ),
+    (
+        Alg::ECDAA,
+        AlgClass {
+            kinds: AlgKinds(
+                AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0 | AlgKinds::ANONYMOUS_SIGNING.0,
+            ),
+            dependency: Some(AlgDependency::Ecc),
+            status: Some(AlgStatus::Standard),
+        },
+    ),
+    (
+        Alg::SM2,
+        AlgClass {
+            kinds: AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0),
+            dependency: Some(AlgDependency::Ecc),
+            status: Some(AlgStatus::Assigned),
         },
     ),
     (
@@ -953,9 +987,8 @@ const CLASSES: &[(Alg, AlgClass)] = &[
 impl Alg {
     /// The Table 9 classification of this algorithm.
     ///
-    /// `None` for an unknown value and for four rows whose wrapped classification cell was flagged unsure in 01.38
-    /// when read (`TPM_ALG_KEYEDHASH`, `TPM_ALG_OAEP`, `TPM_ALG_ECDAA`, `TPM_ALG_SM2`): those are left out rather
-    /// than decided.
+    /// `None` for an unknown value. The four rows whose wrapped cells were unreadable in 01.38 (`TPM_ALG_KEYEDHASH`,
+    /// `TPM_ALG_OAEP`, `TPM_ALG_ECDAA`, `TPM_ALG_SM2`) were read from the Rev 01.59 page images.
     #[must_use]
     pub fn class(self) -> Option<AlgClass> {
         CLASSES.iter().find(|(a, _)| *a == self).map(|(_, c)| *c)

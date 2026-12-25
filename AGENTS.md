@@ -12,12 +12,13 @@ specification is served by `primarysource` (`docs/sources.md`, "Blocker"). Until
 
 ## Commands
 
-Run these from this directory, never from `D:\code`; all four must pass before a change is done.
+Run these from this directory, never from `D:\code`; all of these must pass before a change is done.
 
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
     cargo doc --no-deps          # with RUSTDOCFLAGS=-D warnings
+    python tools/gen_constants.py --check    # generated constants match the CSV (needs rustfmt on PATH)
 
 `python -m projecthub shells verify --rust D:/code/tpmkit` runs the gate set in one pass. CI also builds on Rust 1.85.
 

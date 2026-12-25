@@ -11,6 +11,8 @@ const FORBIDDEN: &[&str] = &[
     "std::fs",
     "std::io",
     "std::process",
+    "std::{",
+    "::std::",
     "extern \"",
     "extern {",
 ];
@@ -23,7 +25,13 @@ fn strip_comments(src: &str) -> String {
 }
 
 fn scan(src: &str) -> Vec<&'static str> {
-    let code = strip_comments(src);
+    // `std :: fs` and `std::\nfs` are the same path; collapse whitespace around the separator before matching.
+    let code = strip_comments(src)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" ::", "::")
+        .replace(":: ", "::");
     FORBIDDEN
         .iter()
         .copied()
@@ -77,4 +85,18 @@ fn the_scanner_catches_what_it_claims() {
     assert!(scan("let _ = std::fs::read(\"x\");").contains(&"std::fs"));
     assert!(scan("extern \"C\" { fn f(); }").contains(&"extern \""));
     assert_eq!(scan("// std::io in a comment\nfn ok() {}").len(), 0);
+}
+
+#[test]
+fn scanner_sees_the_spellings_it_used_to_miss() {
+    assert_ne!(scan("use std::{fs, io};").len(), 0);
+    assert_ne!(scan("let _ = std :: fs::read(p);").len(), 0);
+    assert_ne!(scan("use ::std::fs;").len(), 0);
+    assert_eq!(scan("let n = 1; // std::fs in a comment").len(), 0);
+}
+
+#[test]
+fn the_core_crate_is_declared_no_std() {
+    let lib = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
+    assert!(lib.contains("#![no_std]"));
 }

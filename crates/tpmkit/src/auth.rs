@@ -185,7 +185,7 @@ pub fn write_authorization_area(
 }
 
 /// A command that takes password authorization, described so that one call builds it and checks its acknowledgement.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PasswordCommand<'a> {
     /// The command code.
     pub code: CommandCode,
@@ -197,6 +197,19 @@ pub struct PasswordCommand<'a> {
     pub parameters: &'a [u8],
     /// How many handles the response carries (zero or one).
     pub response_handles: usize,
+}
+
+/// Prints the parameter length only: the parameter area is where a new authValue or a sensitive-create structure goes.
+impl core::fmt::Debug for PasswordCommand<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PasswordCommand")
+            .field("code", &self.code)
+            .field("handles", &self.handles)
+            .field("sessions", &self.sessions)
+            .field("parameters_len", &self.parameters.len())
+            .field("response_handles", &self.response_handles)
+            .finish()
+    }
 }
 
 impl PasswordCommand<'_> {

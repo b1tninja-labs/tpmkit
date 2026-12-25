@@ -460,6 +460,21 @@ fn the_other_limits_are_the_callers() {
             ..
         }))
     ));
+    // ... but the minimum applies only to the sessions tag: a no-sessions command has no authorization area, and
+    // `parse_command` of the same bytes already accepts it under the same limits.
+    let mut buf = [0u8; 64];
+    let n = build_command(
+        &mut buf,
+        SessionsTag::NoSessions,
+        CODE,
+        &[],
+        &[],
+        &[],
+        &at_least_one,
+    )
+    .unwrap();
+    assert_eq!(n, HEADER_LEN);
+    assert!(parse_command(&buf[..n], 0, &at_least_one).is_ok());
 
     nonce_hmac_and_area_limits();
 }
@@ -653,4 +668,29 @@ fn errors_and_debug_never_echo_input_bytes() {
         assert!(!t.contains("222, 173"), "{t}");
     }
     assert!(texts[0].contains("redacted"));
+}
+
+#[test]
+fn error_response_stays_visible_under_a_total_limit_tuned_for_success() {
+    let narrow = FramingLimits {
+        total: Limit::new(HEADER_LEN + 1, 100),
+        ..limits()
+    };
+    match parse_response(&RSP_ERROR, 0, &narrow) {
+        Ok(Response::Error(e)) => assert_eq!(e.code, ResponseCode(0x0000_0101)),
+        other => panic!("{other:?}"),
+    }
+    let tiny = FramingLimits {
+        total: Limit::at_most(HEADER_LEN - 1),
+        ..limits()
+    };
+    assert!(matches!(
+        parse_response(&RSP_ERROR, 0, &tiny),
+        Ok(Response::Error(_))
+    ));
+    // A success response is still held to the limit.
+    assert!(matches!(
+        parse_response(&RSP_NO_SESSIONS, 0, &tiny),
+        Err(FramingError::Marshal(MarshalError::SizeOutOfRange { .. }))
+    ));
 }
