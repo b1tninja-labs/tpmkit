@@ -23,6 +23,7 @@ pub mod secret;
 pub mod session;
 pub mod structs;
 pub mod transport;
+pub mod utility;
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]
