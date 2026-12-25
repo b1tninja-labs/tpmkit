@@ -7,7 +7,8 @@ smart-card side lives in `cardkit`; `tpmkit` offers only the TPM tools a card em
 **Rule of this document.** Section 1 to 7 and 9 describe `tpmkit` and use no word of any smart card (no card
 application, command framing, slot, PIN counter or card standard). Section 8, the seam, names the card side because it
 has to; it is the only section that does. Every TPM statement carries its TCG anchor, read as logged in
-`docs/sources.md` ("Read log", 2026-12-15, session `tpm-adapter-design`). A statement without an anchor is a
+`docs/sources.md` ("Read log", session `tpm-adapter-design`). The baseline is now Rev 01.59 with errata 1.8 (D2); sections
+3 to 8 were re-checked against it (section 17), and clause or table numbers in them are 01.38's unless said. A statement without an anchor is a
 design choice of ours and says so. Anything not read is `[open]` and names the section to read. **No field layout,
 command code, handle value or algorithm identifier is stated from memory**, and none is stated here at all: where a
 number exists it is in the TCG text, not in this file.
@@ -138,10 +139,12 @@ trait Operation {
 ## 3. The command envelope the key API sits on
 
 From P1 §18: a command is header, then the handle area, then (if the tag says sessions) `authorizationSize` and the
-authorization area of one to three sessions, then parameters; a response is header, an optional handle, then
-`parameterSize`, parameters, and the authorization area (the order of sessions and parameters is reversed in a
-response). A handle that needs authorization is listed ahead of one that does not and the n-th such handle takes the
-n-th session. Extra sessions may be present for encryption, decryption or audit (at most one of each). The key
+authorization area of one to three sessions, then parameters; a response is header, an
+optional handle (on success only), then, only if the tag says sessions, `parameterSize`, parameters and the authorization
+area; otherwise the parameters follow directly. A failed response has no sessions. A handle that needs authorization is listed ahead of one that does not and the n-th such handle takes the
+n-th session. A command has at
+most three blocks, with at most one session each for decryption, encryption and audit, whether or not that session also
+authorizes (a password block can do none of them, and a policy session cannot audit). The key
 operations below are written as the command plus the authorization each needs (the "Auth Role" of P3's command
 tables), nothing more of the framing is restated here.
 
@@ -157,7 +160,7 @@ paragraph after §15.7: the handle may change, the Name of an object does not). 
 
 `capabilities()`: ask which algorithms and curves this TPM implements. P3 §30.2 describes the command (a category and
 a first property in, a list and a "more" flag out); P2 names the categories for algorithms, commands and ECC curves
-(Table of `TPM_CAP`, P2 §6.x, seen by name only). **A template is checked against the answer before use; the library
+(`TPM_CAP`, 01.59 P2 Table 22, in `constants.rs`). **A template is checked against the answer before use; the library
 never hard-codes "this TPM can do X".** This is how a caller learns which algorithms it can offer (section 8.4).
 
 ### 4.2 Key template
@@ -170,8 +173,8 @@ object attributes, authPolicy, parameters, unique). Design rules:
   generated everything but the authValue; required for an asymmetric key, P2 §11.1.15 and P3 §12.1), `userWithAuth` as the
   caller chooses (SET lets a password or HMAC session authorize USER role; CLEAR means only a policy session, P2 Table
   31, P1 §19.2), `restricted` CLEAR for general signing or decryption. `sign` for a signing key, `decrypt` for a
-  key-agreement or decryption key (P2 Table 31). A key that is both is **`[open]`**: P3 §20.2 NOTE 4 says such a key has
-  scheme NULL and a ticket must then be a NULL ticket; the creation rule that allows it is in P2 §8.3.3, unread.
+  key-agreement or decryption key (P2 Table 31). A key that is both requires
+  `restricted` CLEAR and scheme NULL (01.59 P2; re-checked for RSA, not for ECC). Default to separate keys.
 - `noDA` is **an explicit field with no default** (P2 Table 31: SET means the key is not subject to dictionary-attack
   protection). Whether a wrong authorization counts against the TPM-wide lockout is a decision the caller must make and
   see (P1 §19.8; section 6 and 8.3).
@@ -200,7 +203,8 @@ object attributes, authPolicy, parameters, unique). Design rules:
 - `KeyBlob` has no secret in the clear (P1 §23.2) but is nonetheless treated as sensitive: it is useless without the
   same TPM and the same parent (P1 §23.2, §14.4: a change of the storage seed invalidates what hung from it; read
   §14.4 for contexts only, loads of old blobs after a seed change is `[open]`, P1 §29).
-- `TPM2_CreateLoaded` (P3 §12.9) exists and would save an exchange; it was not read: `[open]`.
+- `TPM2_CreateLoaded` exists and would save an exchange; it was read (section 12) and is not used. Errata 1.8 3.2.1: a
+  derived key depends on label and context, not on the attributes.
 
 ### 4.4 Load, flush
 
@@ -211,7 +215,8 @@ object attributes, authPolicy, parameters, unique). Design rules:
 - `flush(key)` (P3 §28.4): removes a loaded object or a session from the TPM; it cannot remove a persistent one; it
   takes no sessions. A loaded transient is flushed at every `TPM2_Startup` anyway (P1 §15.6), so a leaked handle is a
   resource cost (the number of simultaneously loaded objects is limited: P3 §28.5 requires that two transient objects
-  can always be held; the "incidental use of object slots" rule, P1 §30.7, is unread). **There is no flush-on-drop**: a
+  can always be held; `TPM2_Import`, use of a persistent object and a
+  hash start can also take an object slot, and the last can flush a loaded object). **There is no flush-on-drop**: a
   `Drop` cannot perform I/O in this crate. The caller flushes; the `Tpm<T>` facade offers a scoped helper.
 - `load_external` (public only, to verify) is not part of the minimal surface.
 
@@ -242,7 +247,7 @@ A caller that must find the same key again after a power cycle has three choices
 "for an asymmetric key, this would be the public key"), from the `outPublic` of create, or `TPM2_ReadPublic` (P3
 §12.4: returns the public area, the Name and the Qualified Name; no authorization; refused for a sequence object).
 `tpmkit` returns **raw components** (RSA modulus and exponent; ECC curve and point coordinates, per the per-type
-`TPMU_PUBLIC_ID`/`TPMU_PUBLIC_PARMS`, `[open]` P2 §12.2) and the Name. It does **not** encode DER, SubjectPublicKeyInfo
+`TPMU_PUBLIC_ID`/`TPMU_PUBLIC_PARMS`, 01.59 P2 §12.2, built in `structs.rs`) and the Name. It does **not** encode DER, SubjectPublicKeyInfo
 or a certificate request: that is a codec (`berkit`/`asn1core`) concern of the caller. The caller can recompute the
 Name from the public area with the `nameAlg` (P2 §12.2.4) or compare it with the one the TPM returned; a mismatch is an
 error, not a silent accept.
@@ -253,12 +258,13 @@ error, not a silent accept.
 
 - The **caller hashes**. The TPM signs an externally provided digest with the key; the digest's size must match the hash
   of the signing scheme (P3 §20.2 NOTE 3). The library checks this before sending and does not hash for the caller.
-- The key must have `sign` SET, else `TPM_RC_KEY`; the scheme must be valid for the key type (`TPM_RC_SCHEME`).
+- The key must have `sign` SET, else `TPM_RC_KEY`; a key with `x509sign` SET is refused with `TPM_RC_ATTRIBUTES`, so the
+  template leaves it CLEAR; the scheme must be valid for the key type (`TPM_RC_SCHEME`).
   Scheme: the key's, or the call's if the key's is NULL; a call scheme that differs from a non-NULL key scheme is an
   error (P3 §20.2). A restricted signing key requires proof the TPM did the hashing (the `validation` ticket); a general
   unrestricted key takes a NULL ticket with the check-hash tag (P3 §20.2). The default template is unrestricted so
   the API sends the NULL ticket.
-- Authorization role is USER, one session (P3 Table 106, "Auth Index 1, Auth Role USER").
+- Authorization role is USER, one session (01.59 P3 Table 106, "Auth Index 1, Auth Role USER").
 - The result is a `TPMT_SIGNATURE` (P2 §11.3.4): a selector plus the algorithm's signature. `tpmkit` returns the components
   of the signature (for ECC the two integers, for RSA the block) and does **not** convert to any encoding another
   standard wants (DER, raw concatenation). Which encoding a consumer needs is the consumer's.
@@ -269,7 +275,8 @@ error, not a silent accept.
   CLEAR, `decrypt` SET (`TPM_RC_KEY`, `TPM_RC_ATTRIBUTES`). The scheme is the key's, or the call's if the key's is NULL.
   **With no padding scheme the result is the raw modular exponentiation of the input with the private exponent**, the
   size of the modulus, with no padding check (P3 §14.3). A padding scheme with a bad padding is `TPM_RC_VALUE`. The
-  output may be parameter-encrypted by a session. This operation is therefore also "the raw private-key operation on a
+  output may be parameter-encrypted by a session. A non-empty label must end in a zero octet, which its size counts
+  (`TPM_RC_VALUE`). This operation is therefore also "the raw private-key operation on a
   block the caller prepared"; section 8.2 returns to why that matters.
 - `ecdh(key, peer_point, auth) -> SharedPoint` is `TPM2_ECDH_ZGen` (P3 §14.5). Key: ECC, `restricted` CLEAR, `decrypt` SET,
   scheme ECDH or NULL (`TPM_RC_SCHEME`); the point must be on the key's curve (`TPM_RC_ECC_POINT`). The TPM returns the
@@ -282,9 +289,10 @@ error, not a silent accept.
 `quote(key, qualifying_data, pcr_selection, scheme, auth) -> Attest + Signature` is `TPM2_Quote` (P3 §18.4). It signs
 the digest of the selected registers, using the hash in the selected scheme (NULL scheme or NULL hash is
 `TPM_RC_SCHEME`), and **does not return the register values** (P3 §18.4 NOTE 4). With a NULL signing handle the
-attestation structure is returned and the signature is the NULL signature (P3 §18.4 NOTE 2). The structure
-(`TPMS_ATTEST`, P2 §10.12.12; `TPM2B_ATTEST`, P2 Table 133, per the existing log), the checks a verifier makes, and
-`TPM2_Certify` (a statement about a *key*, P3 §18.2) are unread: the existing Attestation row stays `[open]` and this
+attestation structure is returned and the signature is the NULL signature (P3 §18.4 NOTE 2); a TPM may instead return
+`TPM_RC_SCHEME`, and the reference code always does (errata 1.8 3.3.2). The structure
+(`TPMS_ATTEST`, 01.59 P2 §10.12.12; `TPM2B_ATTEST`, P2 Table 133), the checks a verifier makes, and
+`TPM2_Certify` (a statement about a *key*, P3 §18.2) were read (sections 12 and 15) and are now built (`attest.rs`); this
 design adds one row for certifying a created key (`unread`). Quote is a direct `tpmkit` tool and is **not** part of any
 interface to another project (steer, `shared-signing-interface.md` §6.5).
 
@@ -311,13 +319,15 @@ enum Authorization<'a> {
   command (P1 §19.4).
 - **HMAC session** (P1 §19.6): started with `TPM2_StartAuthSession` (P3 §11.1) with a caller nonce of at least 16 octets
   (P1 §19.6.3.2), optional salt encrypted to a TPM key and optional bind object contributing its authValue to the session
-  key; the HMAC key is the session key concatenated with the authValue and the data hashed includes the command's parameter
+  key; the HMAC key is the session key concatenated with the authValue (trailing
+  zeros removed; the authValue is left out when authorizing the session's bind entity, and a policy session includes it only
+  after `PolicyAuthValue` not superseded by `PolicyPassword`) and the data hashed includes the command's parameter
   hash, the newer and older nonces and the session attributes, with the decrypt/encrypt sessions' TPM nonces added to the
-  *first* session's HMAC (nonce binding, P1 §19.6.3.4). The precise equation, the parameter-hash definition and the
-  session-key derivation are P1 §19.6.4 onward and §18.7/18.8, **partly read, `[open]`**: the HMAC row stays open until
-  they are read and a vector from the document (or a labelled constructed one) exists.
+  *first* session's HMAC (nonce binding, P1 §19.6.3.4). The HMAC and session-key equations are 01.59 Part 1 equations
+  17 and 18; `session.rs` implements them, never run against a TPM.
 - **Policy session** (P1 §19.2, §19.6): a USER-role authorization can always be a policy session satisfying the object's
-  `authPolicy`, whatever `userWithAuth` says. The policy commands are `[open]` (P3 §23). The API reserves the variant
+  `authPolicy` (if it is not empty), whatever `userWithAuth` says. The first policy commands are in `policy.rs`, never run
+  against a TPM. The API reserves the variant
   so a caller can present one, and the first release supports only the first one or two variants.
 - **`AuthValue`** is a secret newtype (section 6). Its constructors are the TCG convention: a byte string no longer than
   the digest of the object's `nameAlg` (P1 §19.6.4.2); a passphrase is used as is if it fits, with trailing zero octets
@@ -325,7 +335,7 @@ enum Authorization<'a> {
   §19.6.4.3). The hashing constructor needs the hash (D4); the "raw bytes" constructor does not. The convention is the
   *caller's tool*; the library never accepts a secret from a source it invents.
 - The authorization area holds at most three blocks; at most one extra session may encrypt, one decrypt and one audit
-  (P1 §18.6). The first version uses no audit and no parameter encryption (an encrypted parameter must be the first
+  (P1 §18.6; see section 3). The first version uses no audit and no parameter encryption (an encrypted parameter must be the first
   parameter and a `TPM2B`, P1 §18.4; `TPMS_SENSITIVE_CREATE` is the example given, so a *created authValue* can be
   protected; P1 §21 unread, `[open]`).
 
@@ -343,16 +353,18 @@ One error enum for the key layer, carrying the TPM's response code as data and a
 | `Locked` | the TPM is in lockout mode and a DA-protected authValue was used | `TPM_RC_LOCKOUT` (P1 §19.8) |
 | `PolicyFailed` | a policy session did not satisfy the object | `TPM_RC_POLICY`: DA protection not involved (P1 §19.8.3) |
 | `Rejected(code)` | the TPM refused the template, scheme, size, attribute, handle, range or space (`TPM_RC_SCHEME`, `_KEY`, `_ATTRIBUTES`, `_VALUE`, `_SIZE`, `_KEY_SIZE`, `_BINDING`, `_HANDLE`, `_RANGE`, `_HIERARCHY`, `_NV_DEFINED`, `_NV_SPACE`, `_ECC_POINT`, `_TICKET`, `_SESSION_HANDLES`) | as read in P3 §12, 14, 20, 24, 28 |
+| `Exhausted` | the TPM is out of object or session memory (`TPM_RC_OBJECT_MEMORY` and the session equivalents) | P2 response codes |
+| `NoResult` | `TPM_RC_NO_RESULT`; which commands return it was not checked | 01.59 P2 |
 | `Unsupported` | the capability query says the TPM lacks the algorithm or curve | P3 §30.2 |
 
 The mapping from the numeric response code to these (the format of the code, parameter and handle numbers embedded
-in it) is P2 §6.6, **unread, `[open]`**; until read the error type carries the raw code and the typed accessors are not
-written.
+in it) is P2 §6.6, read (sections 12 and 13); the decoding is in `constants.rs`.
 
 **Retry safety.** `AuthFailed::counted` tells the caller whether the failure consumed one of the TPM's attempts. Whether
 failures count against a TPM-wide counter or a per-key one depends on the key and its policy (section 8.3). The library
-never retries an authorization on its own, and a failed command is not re-sent automatically: a retry after a transport
-error is unsafe because the first attempt may have counted. A caller that wants to retry decides.
+never re-sends after an authorization failure or a transport error, because the first attempt may have counted.
+`TPM_RC_YIELDED` may be resubmitted a bounded number of times; `TPM_RC_TESTING` means a self-test is running. Anything
+else is the caller's decision.
 
 ### 6.2 Secrets (invariant 6)
 
@@ -377,10 +389,12 @@ Facts the caller must be able to see, from P1 §14, §23:
   value (P1 §23.2). Child objects can be of any type unless meant as a parent.
 - Hierarchy authorization is separate from key authorization: creating or persisting needs the hierarchy's auth; using a
   created key needs the key's. The API takes the two as different arguments and never reuses one for the other.
-- A change of the storage seed (an owner change) changes the hierarchy proof values, so previously saved contexts cannot
-  be reloaded (P1 §14.4), lockout state is reset (P1 §19.8.4), and a primary object re-derived from the new seed is
+- A change of the storage seed (an owner change) changes the storage and endorsement proofs, not the platform's, so saved
+  contexts may not load and ordinary Endorsement-hierarchy objects are deleted (P1 §14.4); lockout state is reset (P1 §19.8.4), and a primary object re-derived from the new seed is
   statistically unrelated to the old one (P3 §24.1 NOTE 4). Whether an old key *blob* can still be loaded is unread
   (Q8). A key's lifetime is therefore bounded by its hierarchy's, and the API documents it.
+- A re-derived primary is also not guaranteed to be the same across a TPM field upgrade (01.59 Part 1; only vendor-provisioned
+  endorsement keys must survive one that changes the seed strength or algorithm). Compare the Name after re-deriving.
 
 ## 8. The seam with cardkit
 
@@ -456,6 +470,8 @@ What TCG text says (all P1, read in 01.38 and unchanged in 01.59 apart from sect
   DA-protected authValue until recovery (P1 §19.8.2, §19.8.3). Recovery is by waiting (`recoveryTime`), by
   `TPM2_DictionaryAttackLockReset` with the lockout authorization, or by an owner change (P1 §19.8.4). The parameters are
   set with lockout authorization, and the OS is expected to layer its own anti-hammering (P1 §19.8.8.1).
+  `TPM2_DictionaryAttackParameters` does not reset `failedTries`; `TPM2_DictionaryAttackLockReset` does. `failedTries` can
+  also rise by one at startup after a non-orderly shutdown (errata 1.8 2.2), and lockout authorization has its own lockout.
 - **Consequence:** if a user-typed secret were passed straight to the TPM as a DA-protected authValue, wrong guesses
   would count against, and could lock out, **everything else on that TPM that uses a DA-protected value**. An application
   must not make that choice by accident, so `noDA` has no default (4.2) and `AuthFailed::counted` is surfaced (6.1).
@@ -464,8 +480,10 @@ What TCG text says (all P1, read in 01.38 and unchanged in 01.59 apart from sect
   `pinCount` and a right one resets it; when `pinCount` reaches `pinLimit` the authValue is locked out; this "is not
   affected by the TPM's global Dictionary Attack mechanism" and P1 says it "can be used to allow the TPM to emulate the
   behaviour of a smartcard" (P1 §37.2.7 as inferred from heading order, since the extracted text drops the number; §37.2.8.2). A *PIN Pass* index counts successes (a use limit) instead (§37.2.8.1).
+  A PIN Fail index must have `NO_DA` SET; a PIN index has `AUTHWRITE` CLEAR with one of the platform, owner or policy write
+  attributes, does not authorize before it is written, and cannot be a bind object (01.59 P3 `NV_DefineSpace`, P1 37.2).
   Reaching it needs `TPM2_NV_DefineSpace`, `TPM2_NV_Write` (P1 §37.2.6.6) and `TPM2_PolicySecret` in a policy session
-  (P3 §23, **unread**) and the `NV`/`policy` rows; hence the "attempt-limited gate" row, `[open]`.
+  (read, section 12; not built) and the `NV`/`policy` rows; hence the "attempt-limited gate" row, `[open]`.
 
 So three designs, none decided here, for what the card's retry counter *is*:
 
@@ -473,10 +491,10 @@ So three designs, none decided here, for what the card's retry counter *is*:
 |---|---|---|---|---|
 | A | the applet (software) | no: the TPM key's authValue is a stored high-entropy value, unlocked by the applet after its own check | password auth only (read) | simplest; the card secret gates the *applet*, not the TPM key; physical access to the adapter's store defeats it |
 | B | the TPM, global DA | yes: the card secret (via 5's convention) is the key's authValue, DA protected | password or HMAC (read); DA (read) | wrong guesses lock out the whole TPM for every user of DA-protected values (P1 §19.8) |
-| C | the TPM, per entity (PIN Fail index) | yes: policy on the key requires the index's authValue | NV and policy commands (**unread**) | per-key counter independent of global DA, which is what P1 says the index is for; most complex |
+| C | the TPM, per entity (PIN Fail index) | yes: policy on the key requires the index's authValue | NV and policy commands (read, not built) | per-key counter independent of global DA, which is what P1 says the index is for; most complex |
 
 This is **owner decision V4**, now with its TCG facts. `tpmkit` offers what is needed for each: password authorization for
-A and B (rung 4), a gate (a PIN Fail index plus the policy that points at it) for C (a row, unread P3).
+A and B (rung 4), a gate (a PIN Fail index plus the policy that points at it) for C (a row, not built).
 
 ### 8.4 PIV facts: which need which text
 
@@ -847,3 +865,15 @@ Table layouts were not checked on rendered pages. The errata 1.16 items on anony
 checks (2.2, 2.3) were not traced into 01.59's reference code. The list of Part 1 contradictions (section 15, note Q) and
 the facts that section 14 takes from clauses this document does not number were not re-checked. The shared notes of the
 fan-outs were not re-read.
+
+## 18. Re-check against Rev 01.59 and errata 1.8 (2026-12-25)
+
+Notes V to Y in `tpm-keys-readnotes/`; text extraction, not page images. Sections 3 to 8 above are corrected in place.
+Corrections to later sections, which are kept as written: the PIN Fail `NO_DA` rule is in Part 1 37.2.6.1 and Part 3
+`NV_DefineSpace`, not 37.2.6.6; dictionary-attack accounting for bound sessions is already in 01.59; the KDF label separator
+is stated (a zero octet is added only if the label does not end in one); the `x509sign` refusal by `Sign` is already in 01.59.
+**Still not checked:** which curve requires which scheme (so Q12 is not fully closed), loading an old blob after a seed
+change, Part 1 clause 21, and sections 12 to 16 beyond the errors just listed. The "confirm every TCG fact" row stays open.
+Code findings from the same round concern `session.rs`, `framing.rs`, `commands.rs` and `handles.rs`; they are in notes W
+and X and are not design matters.
+The `session.rs`, `framing.rs`, `commands.rs` and `handles.rs` findings were acted on later the same day.

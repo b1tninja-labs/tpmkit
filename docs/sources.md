@@ -258,6 +258,7 @@ read from disk and not through its tools.
 
 **Windows.** `msdocs` holds 19 TBS pages (retrieved 2026-12-15): about, portal, function and structure references,
 return codes. What a later `tpmkit-tbs` has from them:
+| 2026-12-25 | TCG Rev 01.59 Parts 1 to 3 and errata 1.8: the facts of `docs/design/tpm-keys.md` sections 3 to 8 re-checked; constants and marshalling, framing and session code compared | as listed | tpm-adapter-design subagents V to Y | text extraction, not page images; not checked: curve-to-scheme rules, old blob after seed change, Part 1 clause 21; findings in design section 18 and `tpm-keys-readnotes/` |
 
 - `Tbsi_Context_Create` with `TBS_CONTEXT_PARAMS2` (`version` = `TPM_VERSION_20`, `includeTpm20` = 1);
   `Tbsip_Submit_Command` (context, locality, priority, command, result buffer, in/out result size);
