@@ -471,14 +471,25 @@ fn verify_checks_the_key_the_signature_and_the_digest() {
         })
     );
     assert_eq!(build(&rsa(RsaScheme::Null, SIGN), &digest, &pss), Ok(()));
+    // Only RSASSA compares the digest length with the hash; ECDSA and RSAPSS take what they are given.
+    let ssa = Signature::Rsassa(RsaSignature {
+        hash: Alg::SHA256,
+        sig: vec![1; 8],
+    });
     assert_eq!(
-        build(&ecc(EccScheme::Null, SIGN), &digest[..31], &signature),
+        build(&rsa(RsaScheme::Null, SIGN), &digest[..31], &ssa),
         Err(OperateError::DigestSize {
             hash: Alg::SHA256,
             expected: 32,
             got: 31
         })
     );
+    let long = [0u8; 48];
+    assert_eq!(
+        build(&ecc(EccScheme::Null, SIGN), &long, &signature),
+        Ok(())
+    );
+    assert_eq!(build(&rsa(RsaScheme::Null, SIGN), &long, &pss), Ok(()));
     assert_eq!(
         build(&ecc(EccScheme::Null, SIGN), &digest, &Signature::Null),
         Err(OperateError::NullSignature)
@@ -517,5 +528,19 @@ fn verify_response_is_the_verified_ticket() {
             )))
         ),
         "{got:?}"
+    );
+}
+
+#[test]
+fn sign_refuses_a_second_password() {
+    let public = ecc(EccScheme::Null, SIGN);
+    let digest = [0u8; 32];
+    let auth = AuthValue::from_raw(b"pw".to_vec());
+    let block = PasswordAuthorization::new(&auth).block();
+    let mut out = [0u8; 256];
+    let scheme = SignScheme::Ecdsa { hash: Alg::SHA256 };
+    assert_eq!(
+        request(&public, &digest, scheme).build(&mut out, &[block, block], &limits()),
+        Err(OperateError::ExtraAuthorization)
     );
 }

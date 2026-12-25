@@ -163,6 +163,16 @@ impl<'a> PasswordAuthorization<'a> {
     }
 }
 
+/// True when a block beyond the first `required` is a password. A password may authorize a handle and do nothing else
+/// (Part 1 18.6), and the authorizations of the handles come first, so such a block would send a
+/// secret the TPM can only refuse.
+pub(crate) fn has_extra_password(blocks: &[AuthorizationCommand<'_>], required: usize) -> bool {
+    blocks
+        .iter()
+        .skip(required)
+        .any(|b| b.session_handle == PermanentHandle::RS_PW.raw())
+}
+
 /// Write the authorization area (without the `authorizationSize` that precedes it) for `sessions`, in order. Returns the
 /// number of octets written. `hmac` bounds the size of each password.
 ///
@@ -213,7 +223,8 @@ impl core::fmt::Debug for PasswordCommand<'_> {
 }
 
 impl PasswordCommand<'_> {
-    /// Build the command with the sessions tag.
+    /// Build the command. The tag is `TPM_ST_SESSIONS` when there are sessions and `TPM_ST_NO_SESSIONS` when there are
+    /// none: a command with the sessions tag has at least one authorization block (Part 1 18.5, 18.6), so an empty area is never written.
     ///
     /// # Errors
     /// The errors of [`build_command`].
@@ -223,9 +234,14 @@ impl PasswordCommand<'_> {
             .iter()
             .map(PasswordAuthorization::block)
             .collect();
+        let tag = if blocks.is_empty() {
+            SessionsTag::NoSessions
+        } else {
+            SessionsTag::Sessions
+        };
         build_command(
             out,
-            SessionsTag::Sessions,
+            tag,
             self.code,
             self.handles,
             &blocks,

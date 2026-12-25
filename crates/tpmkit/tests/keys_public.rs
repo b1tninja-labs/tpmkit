@@ -151,3 +151,20 @@ fn the_export_takes_what_read_public_returns() {
     .unwrap();
     assert_eq!(exported.name, name);
 }
+
+#[test]
+fn a_null_name_alg_has_no_name_to_check() {
+    let mut area = rsa_public("00000000");
+    area[2..4].copy_from_slice(&[0x00, 0x10]);
+    let empty = Name::from_bytes(&[]).unwrap();
+    for input in BOTH {
+        assert_eq!(
+            check_name(&TestCrypto::new(), &area, &empty, input, &limits()),
+            Err(ObjectError::NoName)
+        );
+        assert_eq!(
+            export_public_key(&TestCrypto::new(), &area, &empty, input, &limits()),
+            Err(ObjectError::NoName)
+        );
+    }
+}

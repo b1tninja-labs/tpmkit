@@ -37,7 +37,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::auth::{PasswordAuthorization, PasswordCommand};
+use crate::auth::{PasswordAuthorization, PasswordCommand, has_extra_password};
 use crate::commands::{CommandLimits, PcrSelection, ResponseError};
 use crate::constants::{Alg, CommandCode, EccCurve, StructureTag};
 use crate::crypto::Crypto;
@@ -114,6 +114,15 @@ pub enum ObjectError {
         /// How many were given.
         given: usize,
     },
+    /// A password authorization beyond the handles that need one (a password can do nothing but authorize a handle).
+    ExtraAuthorization {
+        /// How many the command needs.
+        required: usize,
+        /// How many authorizations were given.
+        given: usize,
+    },
+    /// The public area's `nameAlg` is `TPM_ALG_NULL`, so it has no Name to check.
+    NoName,
     /// Sessions were given to a command that allows none.
     SessionsNotAllowed,
     /// The object is not an asymmetric key, so it has no public key to export.
@@ -137,6 +146,11 @@ impl fmt::Display for ObjectError {
             Self::MissingAuthorization { required, given } => {
                 write!(f, "{required} authorizations needed, {given} given")
             }
+            Self::ExtraAuthorization { required, given } => write!(
+                f,
+                "{required} authorizations needed, {given} given with a password among the extra ones"
+            ),
+            Self::NoName => f.write_str("a public area with nameAlg TPM_ALG_NULL has no Name"),
             Self::SessionsNotAllowed => f.write_str("the command allows no session"),
             Self::NoPublicKey { kind } => {
                 write!(f, "object type {:#06x} has no public key", kind.raw())
@@ -497,12 +511,19 @@ impl ObjectCommand {
     /// This command with password authorizations, for [`crate::auth::exchange_with_password`].
     ///
     /// # Errors
-    /// [`ObjectError::SessionsNotAllowed`] for `FlushContext`, [`ObjectError::MissingAuthorization`] for too few.
+    /// [`ObjectError::SessionsNotAllowed`] for `FlushContext`, [`ObjectError::MissingAuthorization`] for too few,
+    /// [`ObjectError::ExtraAuthorization`] for too many.
     pub fn password<'a>(
         &'a self,
         sessions: &'a [PasswordAuthorization<'a>],
     ) -> Result<PasswordCommand<'a>, ObjectError> {
         self.check_count(sessions.len())?;
+        if sessions.len() > self.required {
+            return Err(ObjectError::ExtraAuthorization {
+                required: self.required,
+                given: sessions.len(),
+            });
+        }
         Ok(PasswordCommand {
             code: self.code,
             handles: &self.handles,
@@ -537,6 +558,12 @@ impl ObjectCommand {
         limits: &ObjectLimits,
     ) -> Result<usize, ObjectError> {
         self.check_count(authorizations.len())?;
+        if has_extra_password(authorizations, self.required) {
+            return Err(ObjectError::ExtraAuthorization {
+                required: self.required,
+                given: authorizations.len(),
+            });
+        }
         let tag = if authorizations.is_empty() {
             SessionsTag::NoSessions
         } else {
@@ -857,6 +884,7 @@ pub fn parse_empty(response: &SuccessResponse<'_>) -> Result<(), ObjectError> {
 /// say and there is no default (see [`PublicAreaInput`]).
 ///
 /// # Errors
+/// [`ObjectError::NoName`] when `nameAlg` is `TPM_ALG_NULL` (its Name is the Empty Buffer whatever the area holds);
 /// [`ObjectError::NameMismatch`]; [`ObjectError::Name`] when the backend lacks the `nameAlg`; a parse error.
 pub fn check_name<C: Crypto + ?Sized>(
     crypto: &C,
@@ -868,6 +896,9 @@ pub fn check_name<C: Crypto + ?Sized>(
     let mut r = Reader::new(public_area);
     let public = Public::read(&mut r, &limits.structs)?;
     r.finish()?;
+    if public.name_alg == Alg::NULL {
+        return Err(ObjectError::NoName);
+    }
     let computed = Name::of_object_public(crypto, public.name_alg, public_area, input)?;
     if computed == *expected {
         Ok(())

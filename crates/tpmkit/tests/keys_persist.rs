@@ -178,3 +178,48 @@ fn all_three_persistence_mechanisms_are_expressible() {
     let open = ObjectCommand::read_public(parent);
     assert_eq!(open.handles(), [0x8100_0001]);
 }
+
+#[test]
+fn a_command_without_sessions_is_not_tagged_as_having_them() {
+    use tpmkit::commands::CommandLimits;
+    let flush = ObjectCommand::flush(FlushTarget::Transient(transient()));
+    let read = ObjectCommand::read_public(ObjectHandle::Persistent(persistent()));
+    for (command, want) in [
+        (flush, hex("8001 0000000E 00000165 80000001")),
+        (read, hex("8001 0000000E 00000173 81000001")),
+    ] {
+        let mut out = [0u8; 64];
+        let request = command.password(&[]).unwrap();
+        let n = request
+            .build(&mut out, &CommandLimits::unbounded())
+            .unwrap();
+        assert_eq!(out[..n], want);
+    }
+}
+
+#[test]
+fn a_password_that_authorizes_no_handle_is_refused_before_it_is_sent() {
+    let auth = AuthValue::from_raw(b"pw".to_vec());
+    let one = PasswordAuthorization::new(&auth);
+    let read = ObjectCommand::read_public(ObjectHandle::Persistent(persistent()));
+    let evict = ObjectCommand::evict(Provision::Owner, persistent());
+    for (command, sessions, required) in [(&read, &[one][..], 0), (&evict, &[one, one][..], 1)] {
+        let want = ObjectError::ExtraAuthorization {
+            required,
+            given: sessions.len(),
+        };
+        assert_eq!(command.password(sessions).unwrap_err(), want);
+        let blocks: Vec<_> = sessions.iter().map(PasswordAuthorization::block).collect();
+        let mut out = [0u8; 128];
+        assert_eq!(command.build(&mut out, &blocks, &limits()), Err(want));
+    }
+    // A session that is not a password may follow (audit or encrypt).
+    let session = AuthorizationCommand {
+        session_handle: 0x0200_0000,
+        nonce: &[],
+        attributes: 0,
+        hmac: &[],
+    };
+    let mut out = [0u8; 128];
+    assert!(read.build(&mut out, &[session], &limits()).is_ok());
+}
