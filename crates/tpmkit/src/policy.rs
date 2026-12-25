@@ -668,6 +668,29 @@ impl PolicySession {
         Ok(())
     }
 
+    /// The digest update of an assertion built in another module: `H(start || code || arg2)` and then, when there is an
+    /// `arg3`, `H(that || arg3)` (Part 3 23.2.3). `start` is the current digest, or a zero digest when `reset` is set
+    /// (`TPM2_PolicyAuthorize`, `TPM2_PolicyAuthorizeNV`). The session is unchanged on error.
+    pub(crate) fn assert_update<C: Crypto + ?Sized>(
+        &mut self,
+        c: &C,
+        reset: bool,
+        code: CommandCode,
+        arg2: &[u8],
+        arg3: Option<&[u8]>,
+    ) -> Result<(), PolicyError> {
+        let mut next = *self;
+        if reset {
+            next.digest = PolicyDigest::zero(next.digest.len);
+        }
+        match arg3 {
+            Some(arg3) => next.policy_update(c, code, arg2, arg3)?,
+            None => next.digest = next.extend(c, &[&code.raw().to_be_bytes(), arg2])?,
+        }
+        *self = next;
+        Ok(())
+    }
+
     /// Compare the TPM's `policyDigest` (from [`parse_policy_get_digest_response`]) with this session's.
     ///
     /// # Errors

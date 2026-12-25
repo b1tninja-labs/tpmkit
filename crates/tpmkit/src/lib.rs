@@ -28,6 +28,7 @@ pub mod operate;
 pub mod pcr;
 pub mod platform;
 pub mod policy;
+pub mod policy_assert;
 pub mod secret;
 pub mod session;
 pub mod structs;
