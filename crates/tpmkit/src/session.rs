@@ -87,6 +87,7 @@
 //!
 //! - `TPM2_HierarchyChangeAuth` (Part 3 24.8) and `TPM2_NV_ChangeAuth` (31.15): `newAuth`, the whole parameter area,
 //!   which the caller gives in the clear.
+//! - `TPM2_PCR_SetAuthValue` (22.7): `auth`, likewise (Part 4 `EntityGetAuthValue`, `PCRGetAuthValue`).
 //! - `TPM2_Clear` authorized with `lockoutAuth` (24.6): the Empty Buffer. With platform authorization nothing changes.
 //!
 //! A bound-entity use keeps `sessionKey` alone, as the TPM decided that at command time. `TPM2_ObjectChangeAuth` (12.8)
@@ -787,7 +788,10 @@ fn joined(a: &[u8], b: &[u8]) -> SecretBytes {
 /// (module documentation). `None` when it does not, or when the parameters are not the `newAuth` the command takes.
 fn authorization_after<'a>(command: &CommandParts<'a>) -> Option<&'a [u8]> {
     match command.code {
-        CommandCode::HIERARCHY_CHANGE_AUTH | CommandCode::NV_CHANGE_AUTH => {
+        // PCR_SetAuthValue: the Part 4 code reads the PCR's value again when it builds the response (EntityGetAuthValue)
+        CommandCode::HIERARCHY_CHANGE_AUTH
+        | CommandCode::NV_CHANGE_AUTH
+        | CommandCode::PCR_SET_AUTH_VALUE => {
             let [a, b, rest @ ..] = command.parameters else {
                 return None;
             };

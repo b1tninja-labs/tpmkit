@@ -6,8 +6,8 @@ State is as read on that day: `main` at `f0b9ccd`, a merge of `attest.rs` (Quote
 ## Totals
 
 120 commands (Part 3 command tables, clauses 9 to 34; `_TPM_Init` and `_TPM_Hash_*` are not commands).
-On `main`: 16. In progress or merging (parallel agents): 8. Policy commands without wire code, assigned to the
-Policy* work: 15. Not started: 81.
+Built on `main`: 67. Policy commands without wire code, assigned to the Policy* work: 15. Not started (B7 to B11):
+38. Updated 2026-12-25 after batches B1 to B6.
 
 ## Columns
 
@@ -23,20 +23,20 @@ Policy* work: 15. Not started: 81.
 |---|---|---|---|---|---|---|---|---|
 | 9.3 | Startup | 0x00000144 | 0/0 | - | never | no: startupType | no params | main (commands.rs) |
 | 9.4 | Shutdown | 0x00000145 | 0/0 | - | optional | no: shutdownType | no params | main (commands.rs) |
-| 10.2 | SelfTest | 0x00000143 | 0/0 | - | optional | no: fullTest | no params | not started (B4) |
-| 10.3 | IncrementalSelfTest | 0x00000142 | 0/0 | - | optional | no: toTest | no: toDoList | not started (B4) |
-| 10.4 | GetTestResult | 0x0000017C | 0/0 | - | optional | no params | yes: outData | not started (B4) |
+| 10.2 | SelfTest | 0x00000143 | 0/0 | - | optional | no: fullTest | no params | built, `utility.rs` (2026-12-25) |
+| 10.3 | IncrementalSelfTest | 0x00000142 | 0/0 | - | optional | no: toTest | no: toDoList | built, `utility.rs` (2026-12-25) |
+| 10.4 | GetTestResult | 0x0000017C | 0/0 | - | optional | no params | yes: outData | built, `utility.rs` (2026-12-25) |
 | 11.1 | StartAuthSession | 0x00000176 | 2/1 | tpmKey, bind | optional | yes: nonceCaller | yes: nonceTPM | main (session.rs) |
 | 11.2 | PolicyRestart | 0x00000180 | 1/0 | sessionHandle | optional | no params | no params | assigned (Policy*) |
-| 12.1 | Create | 0x00000153 | 1/0 | @parentHandle USER (1) | required | yes: inSensitive | yes: outPrivate | in progress (objects) |
-| 12.2 | Load | 0x00000157 | 1/1 | @parentHandle USER (1) | required | yes: inPrivate | yes: name | in progress (objects) |
-| 12.3 | LoadExternal | 0x00000167 | 0/1 | - | optional | yes: inPrivate | yes: name | not started (B3) |
-| 12.4 | ReadPublic | 0x00000173 | 1/0 | objectHandle | optional | no params | yes: outPublic | in progress (objects) |
+| 12.1 | Create | 0x00000153 | 1/0 | @parentHandle USER (1) | required | yes: inSensitive | yes: outPrivate | built, `object.rs` (2026-12-25) |
+| 12.2 | Load | 0x00000157 | 1/1 | @parentHandle USER (1) | required | yes: inPrivate | yes: name | built, `object.rs` (2026-12-25) |
+| 12.3 | LoadExternal | 0x00000167 | 0/1 | - | optional | yes: inPrivate | yes: name | built, `object_extra.rs` (2026-12-25) |
+| 12.4 | ReadPublic | 0x00000173 | 1/0 | objectHandle | optional | no params | yes: outPublic | built, `object.rs` (2026-12-25) |
 | 12.5 | ActivateCredential | 0x00000147 | 2/0 | @activateHandle ADMIN (1), @keyHandle USER (2) | required | yes: credentialBlob | yes: certInfo | not started (B7) |
 | 12.6 | MakeCredential | 0x00000168 | 1/0 | handle | optional | yes: credential | yes: credentialBlob | not started (B7) |
-| 12.7 | Unseal | 0x0000015E | 1/0 | @itemHandle USER (1) | required | no params | yes: outData | not started (B3) |
-| 12.8 | ObjectChangeAuth | 0x00000150 | 2/0 | @objectHandle ADMIN (1), parentHandle | required | yes: newAuth | yes: outPrivate | not started (B3) |
-| 12.9 | CreateLoaded | 0x00000191 | 1/1 | @parentHandle USER (1) | required | yes: inSensitive | yes: outPrivate | not started (B3) |
+| 12.7 | Unseal | 0x0000015E | 1/0 | @itemHandle USER (1) | required | no params | yes: outData | built, `object_extra.rs` (2026-12-25) |
+| 12.8 | ObjectChangeAuth | 0x00000150 | 2/0 | @objectHandle ADMIN (1), parentHandle | required | yes: newAuth | yes: outPrivate | built, `object_extra.rs` (2026-12-25) |
+| 12.9 | CreateLoaded | 0x00000191 | 1/1 | @parentHandle USER (1) | required | yes: inSensitive | yes: outPrivate | built, `object_extra.rs` (2026-12-25) |
 | 13.1 | Duplicate | 0x0000014B | 2/0 | @objectHandle DUP (1), newParentHandle | required | yes: encryptionKeyIn | yes: encryptionKeyOut | not started (B7) |
 | 13.2 | Rewrap | 0x00000152 | 2/0 | @oldParent User (1), newParent | required | yes: inDuplicate | yes: outDuplicate | not started (B7) |
 | 13.3 | Import | 0x00000156 | 1/0 | @parentHandle USER (1) | required | yes: encryptionKey | yes: outPrivate | not started (B7) |
@@ -51,17 +51,17 @@ Policy* work: 15. Not started: 81.
 | 15.4 | Hash | 0x0000017D | 0/0 | - | optional | yes: data | yes: outHash | not started (B10) |
 | 15.5 | HMAC | 0x00000155 | 1/0 | @handle USER (1) | required | yes: buffer | yes: outHMAC | not started (B10) |
 | 15.6 | MAC | 0x00000155 | 1/0 | @handle USER (1) | required | yes: buffer | yes: outMAC | not started (B10) |
-| 16.1 | GetRandom | 0x0000017B | 0/0 | - | optional | no: bytesRequested | yes: randomBytes | not started (B4) |
-| 16.2 | StirRandom | 0x00000146 | 0/0 | - | optional | yes: inData | no params | not started (B4) |
+| 16.1 | GetRandom | 0x0000017B | 0/0 | - | optional | no: bytesRequested | yes: randomBytes | built, `utility.rs` (2026-12-25) |
+| 16.2 | StirRandom | 0x00000146 | 0/0 | - | optional | yes: inData | no params | built, `utility.rs` (2026-12-25) |
 | 17.2 | HMAC_Start | 0x0000015B | 1/1 | @handle USER (1) | required | yes: auth | no params | not started (B10) |
 | 17.3 | MAC_Start | 0x0000015B | 1/1 | @handle USER (1) | required | yes: auth | no params | not started (B10) |
 | 17.4 | HashSequenceStart | 0x00000186 | 0/1 | - | optional | yes: auth | no params | not started (B10) |
 | 17.5 | SequenceUpdate | 0x0000015C | 1/0 | @sequenceHandle USER (1) | required | yes: buffer | no params | not started (B10) |
 | 17.6 | SequenceComplete | 0x0000013E | 1/0 | @sequenceHandle USER (1) | required | yes: buffer | yes: result | not started (B10) |
 | 17.7 | EventSequenceComplete | 0x00000185 | 2/0 | @pcrHandle USER (1), @sequenceHandle USER (2) | required | yes: buffer | no: results | not started (B10) |
-| 18.2 | Certify | 0x00000148 | 2/0 | @objectHandle ADMIN (1), @signHandle USER (2) | required | yes: qualifyingData | yes: certifyInfo | in progress (attest.rs, merging) |
+| 18.2 | Certify | 0x00000148 | 2/0 | @objectHandle ADMIN (1), @signHandle USER (2) | required | yes: qualifyingData | yes: certifyInfo | built, `attest.rs` (2026-12-25) |
 | 18.3 | CertifyCreation | 0x0000014A | 2/0 | @signHandle USER (1), objectHandle | required | yes: qualifyingData | yes: certifyInfo | not started (B8) |
-| 18.4 | Quote | 0x00000158 | 1/0 | @signHandle USER (1) | required | yes: qualifyingData | yes: quoted | in progress (attest.rs, merging) |
+| 18.4 | Quote | 0x00000158 | 1/0 | @signHandle USER (1) | required | yes: qualifyingData | yes: quoted | built, `attest.rs` (2026-12-25) |
 | 18.5 | GetSessionAuditDigest | 0x0000014D | 3/0 | @privacyAdminHandle USER (1), @signHandle USER (2), sessionHandle | required | yes: qualifyingData | yes: auditInfo | not started (B8) |
 | 18.6 | GetCommandAuditDigest | 0x00000133 | 2/0 | @privacyHandle USER (1), @signHandle USER (2) | required | yes: qualifyingData | yes: auditInfo | not started (B8) |
 | 18.7 | GetTime | 0x0000014C | 2/0 | @privacyAdminHandle USER (1), @signHandle USER (2) | required | yes: qualifyingData | yes: timeInfo | not started (B8) |
@@ -71,13 +71,13 @@ Policy* work: 15. Not started: 81.
 | 20.1 | VerifySignature | 0x00000177 | 1/0 | keyHandle | optional | yes: digest | no: validation | main (operate.rs) |
 | 20.2 | Sign | 0x0000015D | 1/0 | @keyHandle USER (1) | required | yes: digest | no: signature | main (operate.rs) |
 | 21.2 | SetCommandCodeAuditStatus | 0x00000140 | 1/0 | @auth USER (1) | required | no: auditAlg | no params | not started (B8) |
-| 22.2 | PCR_Extend | 0x00000182 | 1/0 | @pcrHandle USER (1) | required | no: digests | no params | not started (B5) |
-| 22.3 | PCR_Event | 0x0000013C | 1/0 | @pcrHandle USER (1) | required | yes: eventData | no: digests | not started (B5) |
+| 22.2 | PCR_Extend | 0x00000182 | 1/0 | @pcrHandle USER (1) | required | no: digests | no params | built, `pcr.rs` (2026-12-25) |
+| 22.3 | PCR_Event | 0x0000013C | 1/0 | @pcrHandle USER (1) | required | yes: eventData | no: digests | built, `pcr.rs` (2026-12-25) |
 | 22.4 | PCR_Read | 0x0000017E | 0/0 | - | optional | no: pcrSelectionIn | no: pcrUpdateCounter | main (commands.rs) |
-| 22.5 | PCR_Allocate | 0x0000012B | 1/0 | @authHandle USER (1) | required | no: pcrAllocation | no: allocationSuccess | not started (B5) |
-| 22.6 | PCR_SetAuthPolicy | 0x0000012C | 1/0 | @authHandle USER (1) | required | yes: authPolicy | no params | not started (B5) |
-| 22.7 | PCR_SetAuthValue | 0x00000183 | 1/0 | @pcrHandle USER (1) | required | yes: auth | no params | not started (B5) |
-| 22.8 | PCR_Reset | 0x0000013D | 1/0 | @pcrHandle USER (1) | required | no params | no params | not started (B5) |
+| 22.5 | PCR_Allocate | 0x0000012B | 1/0 | @authHandle USER (1) | required | no: pcrAllocation | no: allocationSuccess | built, `pcr.rs` (2026-12-25) |
+| 22.6 | PCR_SetAuthPolicy | 0x0000012C | 1/0 | @authHandle USER (1) | required | yes: authPolicy | no params | built, `pcr.rs` (2026-12-25) |
+| 22.7 | PCR_SetAuthValue | 0x00000183 | 1/0 | @pcrHandle USER (1) | required | yes: auth | no params | built, `pcr.rs` (2026-12-25) |
+| 22.8 | PCR_Reset | 0x0000013D | 1/0 | @pcrHandle USER (1) | required | no params | no params | built, `pcr.rs` (2026-12-25) |
 | 23.3 | PolicySigned | 0x00000160 | 2/0 | authObject, policySession | optional | yes: nonceTPM | yes: timeout | assigned (Policy*) |
 | 23.4 | PolicySecret | 0x00000151 | 2/0 | @authHandle USER (1), policySession | required | yes: nonceTPM | yes: timeout | assigned (Policy*) |
 | 23.5 | PolicyTicket | 0x00000172 | 1/0 | policySession | optional | yes: timeout | no params | assigned (Policy*) |
@@ -98,43 +98,43 @@ Policy* work: 15. Not started: 81.
 | 23.20 | PolicyNvWritten | 0x0000018F | 1/0 | policySession | optional | no: writtenSet | no params | assigned (Policy*) |
 | 23.21 | PolicyTemplate | 0x00000190 | 1/0 | policySession | optional | yes: templateHash | no params | assigned (Policy*) |
 | 23.22 | PolicyAuthorizeNV | 0x00000192 | 3/0 | @authHandle USER (1), nvIndex, policySession | required | no params | no params | assigned (Policy*) |
-| 24.1 | CreatePrimary | 0x00000131 | 1/1 | @primaryHandle USER (1) | required | yes: inSensitive | yes: outPublic | in progress (objects) |
-| 24.2 | HierarchyControl | 0x00000121 | 1/0 | @authHandle USER (1) | required | no: enable | no params | not started (B2) |
-| 24.3 | SetPrimaryPolicy | 0x0000012E | 1/0 | @authHandle USER (1) | required | yes: authPolicy | no params | not started (B2) |
-| 24.4 | ChangePPS | 0x00000125 | 1/0 | @authHandle USER (1) | required | no params | no params | not started (B2) |
-| 24.5 | ChangeEPS | 0x00000124 | 1/0 | @authHandle USER (1) | required | no params | no params | not started (B2) |
-| 24.6 | Clear | 0x00000126 | 1/0 | @authHandle USER (1) | required | no params | no params | not started (B2) |
-| 24.7 | ClearControl | 0x00000127 | 1/0 | @auth USER (1) | required | no: disable | no params | not started (B2) |
-| 24.8 | HierarchyChangeAuth | 0x00000129 | 1/0 | @authHandle USER (1) | required | yes: newAuth | no params | not started (B2) |
-| 25.2 | DictionaryAttackLockReset | 0x00000139 | 1/0 | @lockHandle USER (1) | required | no params | no params | not started (B2) |
-| 25.3 | DictionaryAttackParameters | 0x0000013A | 1/0 | @lockHandle USER (1) | required | no: newMaxTries | no params | not started (B2) |
+| 24.1 | CreatePrimary | 0x00000131 | 1/1 | @primaryHandle USER (1) | required | yes: inSensitive | yes: outPublic | built, `object.rs` (2026-12-25) |
+| 24.2 | HierarchyControl | 0x00000121 | 1/0 | @authHandle USER (1) | required | no: enable | no params | built, `hierarchy.rs` (2026-12-25) |
+| 24.3 | SetPrimaryPolicy | 0x0000012E | 1/0 | @authHandle USER (1) | required | yes: authPolicy | no params | built, `hierarchy.rs` (2026-12-25) |
+| 24.4 | ChangePPS | 0x00000125 | 1/0 | @authHandle USER (1) | required | no params | no params | built, `hierarchy.rs` (2026-12-25) |
+| 24.5 | ChangeEPS | 0x00000124 | 1/0 | @authHandle USER (1) | required | no params | no params | built, `hierarchy.rs` (2026-12-25) |
+| 24.6 | Clear | 0x00000126 | 1/0 | @authHandle USER (1) | required | no params | no params | built, `hierarchy.rs` (2026-12-25) |
+| 24.7 | ClearControl | 0x00000127 | 1/0 | @auth USER (1) | required | no: disable | no params | built, `hierarchy.rs` (2026-12-25) |
+| 24.8 | HierarchyChangeAuth | 0x00000129 | 1/0 | @authHandle USER (1) | required | yes: newAuth | no params | built, `hierarchy.rs` (2026-12-25) |
+| 25.2 | DictionaryAttackLockReset | 0x00000139 | 1/0 | @lockHandle USER (1) | required | no params | no params | built, `hierarchy.rs` (2026-12-25) |
+| 25.3 | DictionaryAttackParameters | 0x0000013A | 1/0 | @lockHandle USER (1) | required | no: newMaxTries | no params | built, `hierarchy.rs` (2026-12-25) |
 | 26.2 | PP_Commands | 0x0000012D | 1/0 | @auth USER + Physical Presence (1) | required | no: setList | no params | not started (B11) |
 | 26.3 | SetAlgorithmSet | 0x0000013F | 1/0 | @authHandle USER (1) | required | no: algorithmSet | no params | not started (B11) |
 | 27.2 | FieldUpgradeStart | 0x0000012F | 2/0 | @authorization ADMIN (1), keyHandle | required | yes: fuDigest | no params | not started (B11) |
 | 27.3 | FieldUpgradeData | 0x00000141 | 0/0 | - | optional | yes: fuData | no: nextDigest | not started (B11) |
 | 27.4 | FirmwareRead | 0x00000179 | 0/0 | - | optional | no: sequenceNumber | yes: fuData | not started (B11) |
-| 28.2 | ContextSave | 0x00000162 | 1/0 | saveHandle | never | no params | no: context | not started (B6) |
-| 28.3 | ContextLoad | 0x00000161 | 0/1 | - | never | no: context | no params | not started (B6) |
-| 28.4 | FlushContext | 0x00000165 | 0/0 | - | never | no: flushHandle | no params | in progress (objects) |
-| 28.5 | EvictControl | 0x00000120 | 2/0 | @auth USER (1), objectHandle | required | no: persistentHandle | no params | in progress (objects) |
-| 29.1 | ReadClock | 0x00000181 | 0/0 | - | optional | no params | no: currentTime | not started (B4) |
-| 29.2 | ClockSet | 0x00000128 | 1/0 | @auth USER (1) | required | no: newTime | no params | not started (B4) |
-| 29.3 | ClockRateAdjust | 0x00000130 | 1/0 | @auth USER (1) | required | no: rateAdjust | no params | not started (B4) |
+| 28.2 | ContextSave | 0x00000162 | 1/0 | saveHandle | never | no params | no: context | built, `context.rs` (2026-12-25) |
+| 28.3 | ContextLoad | 0x00000161 | 0/1 | - | never | no: context | no params | built, `context.rs` (2026-12-25) |
+| 28.4 | FlushContext | 0x00000165 | 0/0 | - | never | no: flushHandle | no params | built, `object.rs` (2026-12-25) |
+| 28.5 | EvictControl | 0x00000120 | 2/0 | @auth USER (1), objectHandle | required | no: persistentHandle | no params | built, `object.rs` (2026-12-25) |
+| 29.1 | ReadClock | 0x00000181 | 0/0 | - | optional | no params | no: currentTime | built, `utility.rs` (2026-12-25) |
+| 29.2 | ClockSet | 0x00000128 | 1/0 | @auth USER (1) | required | no: newTime | no params | built, `utility.rs` (2026-12-25) |
+| 29.3 | ClockRateAdjust | 0x00000130 | 1/0 | @auth USER (1) | required | no: rateAdjust | no params | built, `utility.rs` (2026-12-25) |
 | 30.2 | GetCapability | 0x0000017A | 0/0 | - | optional | no: capability | no: moreData | main (commands.rs) |
-| 30.3 | TestParms | 0x0000018A | 0/0 | - | optional | no: parameters | no params | not started (B4) |
-| 31.3 | NV_DefineSpace | 0x0000012A | 1/0 | @authHandle USER (1) | required | yes: auth | no params | not started (B1) |
-| 31.4 | NV_UndefineSpace | 0x00000122 | 2/0 | @authHandle USER (1), nvIndex | required | no params | no params | not started (B1) |
-| 31.5 | NV_UndefineSpaceSpecial | 0x0000011F | 2/0 | @nvIndex ADMIN (1), @platform USER (2) | required | no params | no params | not started (B1) |
-| 31.6 | NV_ReadPublic | 0x00000169 | 1/0 | nvIndex | optional | no params | yes: nvPublic | not started (B1) |
-| 31.7 | NV_Write | 0x00000137 | 2/0 | @authHandle USER (1), nvIndex | required | yes: data | no params | not started (B1) |
-| 31.8 | NV_Increment | 0x00000134 | 2/0 | @authHandle USER (1), nvIndex | required | no params | no params | not started (B1) |
-| 31.9 | NV_Extend | 0x00000136 | 2/0 | @authHandle USER (1), nvIndex | required | yes: data | no params | not started (B1) |
-| 31.10 | NV_SetBits | 0x00000135 | 2/0 | @authHandle USER (1), nvIndex | required | no: bits | no params | not started (B1) |
-| 31.11 | NV_WriteLock | 0x00000138 | 2/0 | @authHandle USER (1), nvIndex | required | no params | no params | not started (B1) |
-| 31.12 | NV_GlobalWriteLock | 0x00000132 | 1/0 | @authHandle USER (1) | required | no params | no params | not started (B1) |
-| 31.13 | NV_Read | 0x0000014E | 2/0 | @authHandle USER (1), nvIndex | required | no: size | yes: data | not started (B1) |
-| 31.14 | NV_ReadLock | 0x0000014F | 2/0 | @authHandle USER (1), nvIndex | required | no params | no params | not started (B1) |
-| 31.15 | NV_ChangeAuth | 0x0000013B | 1/0 | @nvIndex ADMIN (1) | required | yes: newAuth | no params | not started (B1) |
+| 30.3 | TestParms | 0x0000018A | 0/0 | - | optional | no: parameters | no params | built, `utility.rs` (2026-12-25) |
+| 31.3 | NV_DefineSpace | 0x0000012A | 1/0 | @authHandle USER (1) | required | yes: auth | no params | built, `nv.rs` (2026-12-25) |
+| 31.4 | NV_UndefineSpace | 0x00000122 | 2/0 | @authHandle USER (1), nvIndex | required | no params | no params | built, `nv.rs` (2026-12-25) |
+| 31.5 | NV_UndefineSpaceSpecial | 0x0000011F | 2/0 | @nvIndex ADMIN (1), @platform USER (2) | required | no params | no params | built, `nv.rs` (2026-12-25) |
+| 31.6 | NV_ReadPublic | 0x00000169 | 1/0 | nvIndex | optional | no params | yes: nvPublic | built, `nv.rs` (2026-12-25) |
+| 31.7 | NV_Write | 0x00000137 | 2/0 | @authHandle USER (1), nvIndex | required | yes: data | no params | built, `nv.rs` (2026-12-25) |
+| 31.8 | NV_Increment | 0x00000134 | 2/0 | @authHandle USER (1), nvIndex | required | no params | no params | built, `nv.rs` (2026-12-25) |
+| 31.9 | NV_Extend | 0x00000136 | 2/0 | @authHandle USER (1), nvIndex | required | yes: data | no params | built, `nv.rs` (2026-12-25) |
+| 31.10 | NV_SetBits | 0x00000135 | 2/0 | @authHandle USER (1), nvIndex | required | no: bits | no params | built, `nv.rs` (2026-12-25) |
+| 31.11 | NV_WriteLock | 0x00000138 | 2/0 | @authHandle USER (1), nvIndex | required | no params | no params | built, `nv.rs` (2026-12-25) |
+| 31.12 | NV_GlobalWriteLock | 0x00000132 | 1/0 | @authHandle USER (1) | required | no params | no params | built, `nv.rs` (2026-12-25) |
+| 31.13 | NV_Read | 0x0000014E | 2/0 | @authHandle USER (1), nvIndex | required | no: size | yes: data | built, `nv.rs` (2026-12-25) |
+| 31.14 | NV_ReadLock | 0x0000014F | 2/0 | @authHandle USER (1), nvIndex | required | no params | no params | built, `nv.rs` (2026-12-25) |
+| 31.15 | NV_ChangeAuth | 0x0000013B | 1/0 | @nvIndex ADMIN (1) | required | yes: newAuth | no params | built, `nv.rs` (2026-12-25) |
 | 31.16 | NV_Certify | 0x00000184 | 3/0 | @signHandle USER (1), @authHandle USER (2), nvIndex | required | yes: qualifyingData | yes: certifyInfo | not started (B8) |
 | 32.2 | AC_GetCapability | 0x00000194 | 1/0 | ac | optional | no: capability | no: moreData | not started (B11) |
 | 32.3 | AC_Send | 0x00000195 | 3/0 | @sendObject DUP (1), @authHandle USER (2), ac | required | yes: acDataIn | no: acDataOut | not started (B11) |

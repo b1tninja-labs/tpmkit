@@ -28,13 +28,11 @@
 //! `PCR_Event`, `PCR_SetAuthPolicy` and `PCR_SetAuthValue` have a sized first parameter, so a session may be used to
 //! encrypt it (Part 1); `PCR_Extend`, `PCR_Allocate` and `PCR_Reset` do not.
 //!
-//! # A limit of the HMAC session support
+//! # HMAC sessions
 //!
 //! `TPM2_PCR_SetAuthValue` changes the `authValue` that authorized it. The reference code keys the response HMAC with the
 //! `authValue` as it is when the response is made (Part 4 `ComputeResponseHMAC`, `EntityGetAuthValue`,
-//! `PCRGetAuthValue`), so for an HMAC session that authorized the PCR the response is keyed with the **new** value,
-//! trailing zeros removed. [`crate::session`] takes the new value from the command for three other commands only, so it
-//! reports a mismatch for this one. A password authorization is not affected.
+//! `PCRGetAuthValue`), so [`crate::session`] takes the new value from the command for it too.
 //!
 //! # What is left to the TPM
 //!

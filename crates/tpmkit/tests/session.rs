@@ -1359,10 +1359,11 @@ fn exchange_changing_auth(
 }
 
 #[test]
-fn hierarchy_and_nv_change_auth_answer_under_the_new_auth_value() {
+fn hierarchy_nv_and_pcr_change_auth_answer_under_the_new_auth_value() {
     for code in [
         CommandCode::HIERARCHY_CHANGE_AUTH,
         CommandCode::NV_CHANGE_AUTH,
+        CommandCode::PCR_SET_AUTH_VALUE,
     ] {
         // trailing zeros of the new value are removed, as of the old one
         let mut st = unbound();
