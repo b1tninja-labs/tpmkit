@@ -623,6 +623,64 @@ fn a_new_hierarchy_auth_value_is_never_shown() {
     error_is_clean(&HierarchyCommand::change_auth(target, &new, &small).unwrap_err());
 }
 
+#[test]
+fn symmetric_data_sequence_auth_values_and_results_are_never_shown() {
+    let limits = tpmkit::symmetric::SymmetricLimits::unbounded();
+    let key = tpmkit::operate::KeyHandle::from(PersistentHandle::new(0x8100_0001).unwrap());
+    let auth = canary_auth();
+    let start =
+        tpmkit::symmetric::SymmetricCommand::hmac_start(key, &auth, Alg::SHA256, &limits).unwrap();
+    debug_is_clean(&start);
+    let sessions = [PasswordAuthorization::new(&auth)];
+    debug_is_clean(&start.password(&sessions).unwrap());
+    let blocks = [sessions[0].block()];
+    error_is_clean(&start.build(&mut [0u8; 20], &blocks, &limits).unwrap_err());
+    let cipher = tpmkit::symmetric::SymmetricCommand::encrypt_decrypt2(
+        key,
+        false,
+        Alg::CFB,
+        CANARY,
+        CANARY,
+        &limits,
+    )
+    .unwrap();
+    debug_is_clean(&cipher);
+    let mut small = limits;
+    small.buffer = Limit::at_most(4);
+    let refused =
+        tpmkit::symmetric::SymmetricCommand::hmac(key, CANARY, Alg::SHA256, &small).unwrap_err();
+    error_is_clean(&refused);
+
+    // Responses: a canary as the digest, and as outData and ivOut.
+    let framed = |parameters: &[u8]| {
+        let mut out = vec![0x80, 0x01];
+        out.extend_from_slice(&u32::try_from(parameters.len() + 10).unwrap().to_be_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(parameters);
+        out
+    };
+    let success = |buf| {
+        let response = parse_response(buf, 0, &limits.command.framing).unwrap();
+        let tpmkit::framing::Response::Success(response) = response else {
+            panic!("not a success");
+        };
+        response
+    };
+    let sized = [&[0u8, 32][..], CANARY].concat();
+    let digest = framed(&[&sized[..], &[0x80, 0x24, 0x40, 0, 0, 7, 0, 0]].concat());
+    let response = success(&digest);
+    let got = tpmkit::symmetric::parse_digest_response(&response, &limits).unwrap();
+    assert_eq!(got.digest.expose(), CANARY);
+    debug_is_clean(&got);
+    error_is_clean(&tpmkit::symmetric::parse_mac_response(&response, &limits).unwrap_err());
+    let output = framed(&[&sized[..], &sized[..]].concat());
+    let response = success(&output);
+    let got = tpmkit::symmetric::parse_cipher_response(&response, &limits).unwrap();
+    assert_eq!(got.data.expose(), CANARY);
+    assert_eq!(got.iv.expose(), CANARY);
+    debug_is_clean(&got);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -687,6 +745,9 @@ const SECRET_HOLDERS: &[&str] = &[
     "PcrCommand",
     "SavedContext",
     "HierarchyCommand",
+    "SymmetricCommand",
+    "TicketedDigest",
+    "CipherOutput",
 ];
 
 struct Item {

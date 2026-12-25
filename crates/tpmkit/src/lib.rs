@@ -27,6 +27,7 @@ pub mod policy;
 pub mod secret;
 pub mod session;
 pub mod structs;
+pub mod symmetric;
 pub mod transport;
 pub mod utility;
 
