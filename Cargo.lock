@@ -12,3 +12,10 @@ version = "0.1.0"
 dependencies = [
  "tpmkit",
 ]
+
+[[package]]
+name = "tpmkit-tpmrm"
+version = "0.1.0"
+dependencies = [
+ "tpmkit",
+]

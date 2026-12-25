@@ -1,0 +1,14 @@
+[package]
+name = "tpmkit-tpmrm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A tpmkit transport over the Linux resource-managed TPM character device"
+publish = false # remove once the name is confirmed free (ROADMAP.md D1)
+
+[dependencies]
+tpmkit = { path = "../tpmkit" }
+
+[lints]
+workspace = true

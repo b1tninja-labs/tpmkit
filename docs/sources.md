@@ -203,3 +203,73 @@ or structure definition. Its references name no TCG document (see "Named by MS-T
 | 2026-12-25 | TCG TPM 2.0 Library Rev 01.59 Parts 1, 2, 3 (`tpm2-r159-part1.pdf` sha256 `18e393ef8f61`, `-part2.pdf` `95b27445c8a3`, `-part3.pdf` `d2e5e7187574`) and errata 1.8 (`fe49253d290b`), `pdftotext -raw` | Part 1 9.5.3.2, 17.5, 17.6, 31.1 to 31.5; Part 2 6.2 (Table 7), 9.33 (Table 71), 10.4.3 (Table 81), 10.5.3 (Table 91), 10.11 (Table 120), 10.12 (Tables 121 to 133), 11.2.1.5 (Tables 160, 161); Part 3 18.1, 18.2 (Tables 86, 87), 18.4 (Tables 90, 91); errata 1.8 2.8, 3.2.1.3, 3.3.1, 3.3.2 | tpmkit attestation slice | Quote and Certify response layouts are the same (`TPM2B_ATTEST`, `TPMT_SIGNATURE`); the signature is over `attestationData` without the size; `pcrDigest` uses the signing scheme's hash; errata 1.8 3.2.1.3 tells a verifier to require `sensitiveDataOrigin`, 2.8 adds a sequence-object check in the TPM, 3.3.2 leaves two behaviours for a NULL signing handle on Quote. No vector exists in the text. Not read: Part 3 Detailed Actions, Part 4; no page images checked |
 | 2026-12-25 | TCG TPM 2.0 Library Rev 01.59 Parts 1, 2, 3, errata 1.8 and the Part 4 code (`tpm2-r159-part1.pdf`, `-part2.pdf`, `-part3.pdf`, `-errata18.pdf`, `-part4-code.pdf`, `pdftotext -raw`) | Part 1 11.4.7.1 to 11.4.7.3 (Table 1), 18.4, 18.6 (Tables 6, 7), 19.6.3.3, 19.6.3.4, 19.6.5 (equation (17), NOTEs 3 to 7), 19.6.9 (unbound and unsalted), 21.1 to 21.3 (equations (31), (32)); Part 2 8.4 Table 32, 9.29, 11.1.3, 11.1.4, 11.1.6 (Tables 137, 138, 140); Part 3 5.5, 5.7, 11.1; errata 2.6.1; Part 4 `ParseSessionBuffer`, `ComputeCommandHMAC`, `BuildResponseSession`, `CryptParameterEncryption`, `CryptParameterDecryption`, `DecryptSize` | parameter-encryption session | Built in `session.rs`. The text and the reference code agree on: only the data of the first sized parameter; encrypt before `cpHash`, decrypt after `rpHash`; `sessionValue` takes the authValue of an authorizing session, bound or not; the extra nonces only in the first authorization session's command HMAC; the response uses the new `nonceTPM`. Knobs: trailing zeros in `sessionValue` (the reference code strips, 21.1 is silent), XOR hash (21.2 session hash; Table 137 carries one), CFB segment size (Table 1 only) |
 | 2026-12-25 | TCG TPM 2.0 Library Rev 01.59 Part 3 (`tpm2-r159-part3.pdf` sha256 `d2e5e7187574`), Part 2 (`95b27445c8a3`), errata 1.8 (`fe49253d290b`), Part 3 code and Part 4 code (`pdftotext -raw`, local PDFs) | Part 3 4.3, 4.4, 12.1, 12.2, 12.4, 24.1, 28.4, 28.5 (Tables 19 to 22, 25, 26, 164, 165, 198 to 201); Part 2 Tables 33, 41, 43, 49, 51, 58, 81, 91, 96, 111, 196, 222, 223 and 12.2.3.5; Part 4 code, the `_EvictControlData` descriptor and the command attribute table; errata 1.8 searched for these commands | tpmkit-objects session | `crates/tpmkit/src/object.rs`; `persistentHandle` is a parameter and `objectHandle` a handle per the Part 4 unmarshalling table (the Table 200 separator lines do not survive text extraction, and no page was rendered); `flushHandle` is a parameter; Table 222 field order as listed there; nothing in errata 1.8 found for these commands |
+
+## Linux TPM character devices (read 2026-12-25, for `tpmkit-tpmrm`)
+
+Source: `torvalds/linux` at commit `db76e4b3b62c3466ba829ce49da26324be6ae1f2`, driver source only. The files are not held
+in this repository (invariant 4) and not in a `primarysource` collection (`linuxsrc` pins no TPM file); the copies read
+were the ones the D6 session fetched from that commit into a temporary directory (`docs/notes/decide-d6-linux-and-tis.md`
+section 0), not fetched again. Their SHA-256, so a later reader can tell whether a fresh copy is the same text:
+
+| File | SHA-256 of the copy read |
+|---|---|
+| `drivers/char/tpm/tpm-dev-common.c` | `39ce928b4fcbe06a4e7a37eec89deade6f1421c16b52be798e98335a2ca29571` |
+| `drivers/char/tpm/tpm-dev.c` | `f0287b75af7c7c3b4681160208de43e441049906472352ce8cb5b8f3ff05c043` |
+| `drivers/char/tpm/tpmrm-dev.c` | `554d89839c38bdfeeb1d58a97b66fdd13904af8536aa0f2f883080a9f7edf34c` |
+| `drivers/char/tpm/tpm-dev.h` | `90202f27f2cc0573f930d53bdb23d41f1438f5ccba7aa2ee11004dc70233f586` |
+| `drivers/char/tpm/tpm2-space.c` | `ea93cf4a69123bb1a70e1c01f887b005b6b8dd4e34f1b5e6e47381c06e42110a` |
+| `drivers/char/tpm/tpm-interface.c` | `4541e5615ceb7e6f4c5972b49861a1a3ec7170db189a2986311c85d15c3778f0` |
+| `drivers/char/tpm/tpm-chip.c` | `06acb8a4f2b6d36de58e984d16fceb12b0f64180fa4806572d13b04db8809f73` |
+| `include/linux/tpm.h` | `5e83c899adc079c9ab5d6f27b2b723016a94fc2555d89e703391fa5c84afec33` |
+| `include/linux/tpm_command.h` | `45aed0a16a06e64db83307ad44ecd660258e8168d2ea57165edaabe992743212` |
+
+| Behaviour the crate relies on | Where |
+|---|---|
+| One `write` is one command; more than the 4096-octet buffer is `E2BIG`; under 6 octets or under the header's size field is `EINVAL`; a write while a response is unstarted or a command is queued is `EBUSY` | `tpm-dev-common.c` `tpm_common_write`; `TPM_BUFSIZE` |
+| A blocking write returns the written size after the TPM answered, else a negative errno | `tpm_common_write`, `tpm_dev_transmit` |
+| A read returns min(asked, remaining) and continues at the next call; 0 when nothing remains; an unread response is discarded after 120 s, and by the next write once a read has started | `tpm_common_read`, `user_reader_timeout`, `tpm_common_write` |
+| `poll` reports readable while response octets remain, else writable, so it reports writable while a non-blocking command still runs | `tpm_common_poll` |
+| No ioctl and no cancel operation on either node; close waits for queued work | `tpm-dev.c`, `tpmrm-dev.c` `file_operations`; `tpm_common_release` |
+| "retry" and "testing" responses are resubmitted inside the kernel with a doubling delay up to a bound | `tpm-interface.c` `tpm_transmit` |
+| `/dev/tpmrm0` is added for TPM 2.0 chips not in firmware upgrade; `/dev/tpm0` admits one opener | `tpm-chip.c`; `tpm-dev.c` `tpm_open` |
+| Each open has its own space of 3 transient and 3 session slots; no free slot flushes the new handle and fails with `ENOMEM` | `tpm.h` `struct tpm_space`; `tpm2-space.c` `tpm2_map_response_header` |
+| Transient handles in the handle area and in the handle-capability list are virtual; session handles are not; a command the TPM does not list is answered with a synthesized command-code error | `tpm2-space.c`; `tpm-dev-common.c` `tpm_dev_transmit` |
+| A failed command flushes the working space's loaded objects and sessions | `tpm2-space.c` `tpm2_flush_space`, `tpm_dev_transmit` |
+| Release of the file flushes the space's sessions and frees the saved contexts | `tpmrm-dev.c` `tpmrm_release`; `tpm2-space.c` `tpm2_del_space` |
+
+**Not verified.** Nothing was run against a device. In particular **slot release by `TPM2_FlushContext`**: the handle it
+flushes is a parameter (design note section 15), and `tpm2_map_command` translates only handle-area handles, with no case
+for that command. Reading only that code, a virtual handle reaches the TPM untranslated and the slot stays occupied
+until the file is closed; this is an inference until run. Also unread: bus-driver errnos, suspend behaviour, device
+permissions, and whether a kernel older or newer than this commit differs.
+
+## Kernel TPM documentation and TBS documentation: what is available (2026-12-25)
+
+**Linux.** `primarysource`'s `linuxdoc` corpus (on disk, `D:\reference\linuxdoc`, tag v6.6, commit
+`ffc253263a1375a65fa6c9f62a893e9767fbebfa`) holds `Documentation/security/tpm/`: the index, the event log, the fTPM
+driver, the vTPM proxy and the Xen front end, plus device-tree bindings. **No page in it describes `/dev/tpmrm0`** (a
+search of the corpus for `tpmrm` finds nothing). The current pages say the same: `docs.kernel.org/security/tpm/`
+(version 7.4.0, fetched 2026-12-25) adds TPM security, the FIFO driver and CRB over FF-A but no device-interface page,
+and `docs.kernel.org/userspace-api/` lists no TPM entry. So the absence of kernel documentation for the device contract
+is recorded as final, and the driver source above is the source. This replaces the statements above and in `PLAN.md`
+that no kernel TPM documentation is local. The live server did not connect in this session, so the collections were
+read from disk and not through its tools.
+
+**Windows.** `msdocs` holds 19 TBS pages (retrieved 2026-12-15): about, portal, function and structure references,
+return codes. What a later `tpmkit-tbs` has from them:
+
+- `Tbsi_Context_Create` with `TBS_CONTEXT_PARAMS2` (`version` = `TPM_VERSION_20`, `includeTpm20` = 1);
+  `Tbsip_Submit_Command` (context, locality, priority, command, result buffer, in/out result size);
+  `Tbsip_Cancel_Commands`; `Tbsip_Context_Close`, which flushes the objects created under the context.
+- Locality zero is the only one supported; the caller must be an administrator (`TBS_CONTEXT_PARAMS` page).
+- A too-small result buffer is `TBS_E_INSUFFICIENT_BUFFER` with the needed size; a TPM failure is `TBS_SUCCESS` with the
+  response code in the result buffer.
+
+Not in those pages: the numeric values of the version constants, a largest command or response size for
+`Tbsip_Submit_Command`, which commands TBS blocks, and the use of `requestRaw`. `tbs.h` is the place to read the
+constants (not read).
+
+**TBS needs `unsafe`.** The documented interface is the C functions of `Tbs.dll`, so Rust reaches it through an `unsafe
+extern` block and unsafe calls; no page documents another way (the RPC the DLL speaks is not described). The workspace
+lint is `unsafe_code = "forbid"`, which a crate inheriting it cannot lift, so `tpmkit-tbs` would need its own `[lints]`
+table (invariant 8), or a dependency that holds the FFI (none has been reviewed).
