@@ -157,11 +157,12 @@ fn builds_the_quote_command() {
         &[],
         SigScheme::Rsassa(Alg::SHA256),
         &[],
-        &[],
+        &[PasswordAuthorization::new(&auth).block()],
         &limits(),
     )
     .unwrap();
-    assert_eq!(&out[18..n], [0, 0, 0x00, 0x14, 0x00, 0x0B, 0, 0, 0, 0]);
+    // header 10, signHandle 4, authorizationSize 4, one password block of 9
+    assert_eq!(&out[27..n], [0, 0, 0x00, 0x14, 0x00, 0x0B, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -206,7 +207,7 @@ fn each_expectation_is_enforced() {
     e.qualifying_data = &[];
     assert_eq!(check(&signed, &e), Err(AttestError::QualifyingData));
 
-    let other = Name::from_bytes(&[0x00, 0x0B, 1, 2, 3]).unwrap();
+    let other = Name::from_bytes(&[&[0x00, 0x0B][..], &[3; 32]].concat()).unwrap();
     let mut e = good;
     e.signer = SignerCheck::Expect(&other);
     assert_eq!(check(&signed, &e), Err(AttestError::Signer));

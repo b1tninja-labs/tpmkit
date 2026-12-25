@@ -492,3 +492,22 @@ fn qualified_name_needs_a_digest_child() {
         ))))
     );
 }
+
+#[test]
+fn a_digest_name_has_the_size_of_its_name_alg() {
+    // Part 2 10.5.3, TPM2B_NAME
+    for (alg, size) in [(0x04u8, 20usize), (0x0B, 32), (0x0C, 48), (0x0D, 64)] {
+        for len in [1, size - 1, size + 1] {
+            let bytes = [&[0x00, alg][..], &vec![7u8; len]].concat();
+            if bytes.len() <= 66 && bytes.len() != 4 {
+                assert_eq!(
+                    Name::from_bytes(&bytes),
+                    Err(NameError::InvalidNameSize(bytes.len())),
+                    "alg {alg} digest {len}"
+                );
+            }
+        }
+        let bytes = [&[0x00, alg][..], &vec![7u8; size]].concat();
+        assert!(Name::from_bytes(&bytes).is_ok());
+    }
+}

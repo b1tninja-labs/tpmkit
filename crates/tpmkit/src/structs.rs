@@ -34,7 +34,8 @@
 //! [`StructError::Unsupported`], carrying the position in the grammar and the selector. It is never a panic and never a
 //! guess at the length of what follows, because the length is not knowable. A caller that must keep such a value takes
 //! the sized bytes with [`read_tpm2b_public_raw`] instead of the typed read. Hash, curve, mode and key-bit fields are
-//! carried as the wire integers and are **not validated against a registry** (a later revision adds values; D2).
+//! carried as the wire integers and are **not validated against a registry** (a later revision adds values; D2). The one
+//! exception is `TPM_ALG_NULL` as the hash of the XOR scheme, which Table 155 does not allow.
 //!
 //! # What is built
 //!
@@ -118,6 +119,8 @@ pub enum Selector {
     KdfScheme,
     /// `TPMT_SIGNATURE.sigAlg`.
     SignatureAlgorithm,
+    /// `TPMS_SCHEME_XOR.hashAlg`, where `TPM_ALG_NULL` is not allowed.
+    XorHash,
 }
 
 /// Why a structure failed to marshal or unmarshal. No variant holds input bytes.
@@ -168,6 +171,15 @@ const fn unsupported(selector_of: Selector, selector: Alg) -> StructError {
     StructError::Unsupported {
         selector_of,
         selector: selector.0,
+    }
+}
+
+/// `TPMS_SCHEME_XOR.hashAlg` is a `TPMI_ALG_HASH` without `+` (Table 155): `TPM_ALG_NULL` is not one of its values.
+const fn xor_hash(hash: Alg) -> Result<Alg, StructError> {
+    if hash.0 == Alg::NULL.0 {
+        Err(unsupported(Selector::XorHash, hash))
+    } else {
+        Ok(hash)
     }
 }
 
@@ -637,7 +649,7 @@ impl KeyedHashScheme {
                 Alg::NULL => Self::Null,
                 Alg::HMAC => Self::Hmac { hash: read_alg(r)? },
                 Alg::XOR => {
-                    let hash = read_alg(r)?;
+                    let hash = xor_hash(read_alg(r)?)?;
                     let kdf = read_alg(r)?;
                     Self::Xor { hash, kdf }
                 }
@@ -664,7 +676,7 @@ impl KeyedHashScheme {
             }
             Self::Xor { hash, kdf } => {
                 write_alg(w, Alg::XOR)?;
-                write_alg(w, hash)?;
+                write_alg(w, xor_hash(hash)?)?;
                 write_alg(w, kdf)
             }
         }

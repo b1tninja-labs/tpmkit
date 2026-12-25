@@ -413,8 +413,7 @@ fn decrypt_and_agree_outputs_are_never_shown() {
 /// value that is not an authValue, session key, salt, seed or anything that can carry one.
 const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("SessionStart", "nonce_caller, encrypted_salt"), // sent in the clear or encrypted to the TPM key
-    ("IssuedAuthorization", "nonce, hmac"), // the wire values of an HMAC session, not its key
-    ("PcrDigestInput", "Values, Digest"),   // PCR values
+    ("PcrDigestInput", "Values, Digest"),             // PCR values
     ("EccPoint", "x, y"), // a public point; a shared-secret point must not be returned in this type
     ("PublicBody", "unique, unique"), // the public area
     ("Public", "auth_policy"),

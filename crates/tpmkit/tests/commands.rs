@@ -14,7 +14,7 @@ use tpmkit::commands::{
     pcr_read, shutdown, startup,
 };
 use tpmkit::constants::{Alg, Capability, Property, ResponseCode, StartupType};
-use tpmkit::framing::{FramingLimits, parse_command};
+use tpmkit::framing::{FramingError, FramingLimits, parse_command};
 use tpmkit::marshal::Limit;
 use tpmkit::transport::{ScriptedTransport, TransportError};
 
@@ -617,4 +617,21 @@ fn error_display_names_the_code_and_the_place() {
     assert!(text.contains("TPM_RC_AUTH_FAIL"), "{text}");
     assert!(text.contains("session 1"), "{text}");
     assert!(text.contains("counted"), "{text}");
+}
+
+#[test]
+fn a_reply_with_the_sessions_tag_to_a_command_without_sessions_is_refused() {
+    // Part 3 6.1. Constructed: success, parameterSize 0, one empty authorization block.
+    let reply = [
+        0x80, 0x02, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    ];
+    assert!(matches!(
+        parse_empty_response(&reply, &limits()),
+        Err(ResponseError::Framing(FramingError::UnexpectedTag))
+    ));
+    assert!(matches!(
+        parse_pcr_read_response(&reply, &limits()),
+        Err(ResponseError::Framing(FramingError::UnexpectedTag))
+    ));
 }

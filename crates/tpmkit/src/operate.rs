@@ -680,6 +680,10 @@ impl VerifyRequest<'_> {
         limits: &OperateLimits,
     ) -> Result<VerifiedTicket, OperateError> {
         let response = success_response(buf, 0, &limits.command.framing)?;
+        // built without sessions, so the response carries none (Part 3 6.1)
+        if response.tag != SessionsTag::NoSessions {
+            return Err(ResponseError::Framing(FramingError::UnexpectedTag).into());
+        }
         let mut r = Reader::new(response.parameters);
         let tag = r.u16()?;
         if tag != StructureTag::VERIFIED.raw() {

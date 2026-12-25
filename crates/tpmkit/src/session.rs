@@ -71,18 +71,34 @@
 //!   trailing zeros make no difference.
 //! - [`EmptyKeyHmac`] for the 19.6.15 option.
 //! - **Which authValue keys a command** is not a knob but an input: each use says whether it authorizes the entity the
-//!   session is bound to ([`AuthTarget`]); [`HmacSession::is_bound_to`] compares Names for the caller. The same decision
-//!   keys the response check (19.6.8: the TPM does not use the bound authValue in the response either).
+//!   session is bound to ([`AuthTarget`]); [`HmacSession::is_bound_to`] compares the Name and the authValue for the
+//!   caller. The same decision keys the response check (19.6.10: the TPM does not use the bound authValue in the response
+//!   either).
 //! - [`AuthTrim`] again, as [`ParameterKnobs::session_value_auth`]: 21.1 writes `sessionKey || authValue` and 19.6.5
 //!   NOTE 2 speaks of authorization computations.
 //! - [`XorHash`]: 21.2 names the session's hash, while the XOR `TPMT_SYM_DEF` also carries a hash (Table 137).
 //! - [`ParameterKnobs::cfb_segment_bits`]: see [`crate::crypto::cfb_encrypt`].
 //!
+//! # Commands that change the authValue they are authorized with
+//!
+//! The response HMAC (and the response `sessionValue`) take the entity's authValue as it is when the response is made
+//! (Part 4 `ComputeResponseHMAC`, `BuildResponseSession`). For the first authorization of three commands that value is
+//! not the one that authorized the command, and this module takes it from the command itself:
+//!
+//! - `TPM2_HierarchyChangeAuth` (Part 3 24.8) and `TPM2_NV_ChangeAuth` (31.15): `newAuth`, the whole parameter area,
+//!   which the caller gives in the clear.
+//! - `TPM2_Clear` authorized with `lockoutAuth` (24.6): the Empty Buffer. With platform authorization nothing changes.
+//!
+//! A bound-entity use keeps `sessionKey` alone, as the TPM decided that at command time. `TPM2_ObjectChangeAuth` (12.8)
+//! keeps the old value. `TPM2_NV_UndefineSpaceSpecial` (31.5) answers under the Empty Buffer for the Index, whose
+//! authorization is a policy session and is not built here. When the command's `hmac` was empty (19.6.15) and the key
+//! is no longer empty, the prose of 19.6.15 says the answer is empty while the reference code computes an HMAC, so
+//! either is accepted and a non-empty one is checked.
+//!
 //! # Failure and the nonce roll
 //!
-//! After a success response both nonces roll: `nonceCaller` is the one sent, `nonceTPM` the one received. The text does
-//! not say whether the TPM rolls `nonceTPM` after a command that fails, so a session that saw a failure (a non-success
-//! response, a response that does not verify, or a command that may or may not have reached the TPM, see
+//! After a success response both nonces roll: `nonceCaller` is the one sent, `nonceTPM` the one received. Part 3 5.9
+//! says a failed command updates no session, but a session that saw a failure (a non-success response, a response that does not verify, or a command that may or may not have reached the TPM, see
 //! [`HmacSession::abandon`]) is [`SessionState::Poisoned`] and refuses any further use. Response authorization blocks
 //! exist only on success; an error response is the bare header (Part 1 18.2).
 //!
@@ -217,14 +233,14 @@ pub enum SessionError {
         /// The size received.
         got: usize,
     },
-    /// The response attributes are not a copy of the command's (Part 1 Table 15), `continueSession` aside.
+    /// The response attributes are not a copy of the command's (Part 1 Table 15), `continueSession` CLEARed aside.
     ResponseAttributes {
         /// The octet sent.
         sent: u8,
         /// The octet received.
         got: u8,
     },
-    /// The command's `hmac` was empty (19.6.15) and the response's is not.
+    /// The command's `hmac` was empty (19.6.15), the response key is empty too and the response's `hmac` is not.
     ResponseHmacUnexpected,
     /// The response HMAC does not match.
     ResponseHmacMismatch,
@@ -743,13 +759,47 @@ pub struct SessionStart {
     session_type: SessionType,
     tpm_key: Handle,
     bind_handle: Handle,
-    bind_name: Option<Name>,
+    bind: Option<BindRecord>,
     nonce_caller: Vec<u8>,
     encrypted_salt: Vec<u8>,
     /// `authValue_bind || salt`, the KDF key; `None` for an unbound, unsalted session.
     kdf_key: Option<SecretBytes>,
     knobs: SessionKnobs,
     symmetric: SessionSymmetric,
+}
+
+/// What the session was bound to: the Name and the authValue (trailing zeros removed) of the bind entity at start.
+#[derive(Debug)]
+struct BindRecord {
+    name: Name,
+    auth: SecretBytes,
+}
+
+/// `a || b` in one allocation, so that growth leaves no unwiped copy of either behind.
+fn joined(a: &[u8], b: &[u8]) -> SecretBytes {
+    let mut v = Vec::with_capacity(a.len() + b.len());
+    v.extend_from_slice(a);
+    v.extend_from_slice(b);
+    SecretBytes::new(v)
+}
+
+/// The authValue of the entity of the first authorization once `command` has succeeded, when the command changes it
+/// (module documentation). `None` when it does not, or when the parameters are not the `newAuth` the command takes.
+fn authorization_after<'a>(command: &CommandParts<'a>) -> Option<&'a [u8]> {
+    match command.code {
+        CommandCode::HIERARCHY_CHANGE_AUTH | CommandCode::NV_CHANGE_AUTH => {
+            let [a, b, rest @ ..] = command.parameters else {
+                return None;
+            };
+            (usize::from(u16::from_be_bytes([*a, *b])) == rest.len()).then_some(rest)
+        }
+        CommandCode::CLEAR => {
+            let lockout = PermanentHandle::LOCKOUT.raw().to_be_bytes();
+            let first = command.names.first()?;
+            (first.as_bytes() == lockout.as_slice()).then_some(&[])
+        }
+        _ => None,
+    }
 }
 
 fn trimmed(bytes: &[u8]) -> &[u8] {
@@ -811,17 +861,12 @@ impl SessionStart {
         let kdf_key = if bind_auth.is_none() && salt.is_none() {
             None
         } else {
-            let mut k: Vec<u8> = Vec::new();
-            if let Some(a) = bind_auth {
-                match knobs.kdf_bind_auth {
-                    AuthTrim::Strip => k.extend_from_slice(trimmed(a.expose())),
-                    AuthTrim::Keep => k.extend_from_slice(a.expose()),
-                }
-            }
-            if let Some(s) = salt {
-                k.extend_from_slice(s);
-            }
-            Some(SecretBytes::new(k))
+            let auth: &[u8] = match (bind_auth, knobs.kdf_bind_auth) {
+                (None, _) => &[],
+                (Some(a), AuthTrim::Strip) => trimmed(a.expose()),
+                (Some(a), AuthTrim::Keep) => a.expose(),
+            };
+            Some(joined(auth, salt.unwrap_or_default()))
         };
         let mut nonce_caller = alloc::vec![0u8; nonce_len];
         crypto.random(&mut nonce_caller)?;
@@ -830,7 +875,10 @@ impl SessionStart {
             session_type: params.session_type,
             tpm_key,
             bind_handle,
-            bind_name,
+            bind: bind_name.zip(bind_auth).map(|(name, a)| BindRecord {
+                name,
+                auth: joined(trimmed(a.expose()), &[]),
+            }),
             nonce_caller,
             encrypted_salt: encrypted.to_vec(),
             kdf_key,
@@ -909,6 +957,10 @@ impl SessionStart {
             }
             Response::Success(s) => s,
         };
+        // the command has no sessions, so neither may its response (Part 3 6.1)
+        if ok.tag != SessionsTag::NoSessions {
+            return Err(FramingError::UnexpectedTag.into());
+        }
         let raw = ok.handles.get(0).ok_or(MarshalError::Truncated {
             needed: 4,
             available: 0,
@@ -946,7 +998,7 @@ impl SessionStart {
             session_key,
             nonce_tpm,
             nonce_caller: self.nonce_caller,
-            bind: self.bind_name,
+            bind: self.bind,
             knobs: self.knobs,
             symmetric: self.symmetric,
             state: SessionState::Ready,
@@ -1015,12 +1067,25 @@ pub struct Use<'a> {
 }
 
 /// An authorization block ready for [`build_command`], from [`HmacSession::authorize`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct IssuedAuthorization {
     session_handle: u32,
     nonce: Vec<u8>,
     attributes: u8,
     hmac: Vec<u8>,
+}
+
+/// Prints the `hmac` length only, as [`AuthorizationCommand`] does: with the nonces it allows offline guesses of a
+/// low-entropy authValue (Part 1 19.6.14).
+impl fmt::Debug for IssuedAuthorization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IssuedAuthorization")
+            .field("session_handle", &self.session_handle)
+            .field("nonce_len", &self.nonce.len())
+            .field("attributes", &self.attributes)
+            .field("hmac_len", &self.hmac.len())
+            .finish()
+    }
 }
 
 impl IssuedAuthorization {
@@ -1038,6 +1103,7 @@ impl IssuedAuthorization {
 
 struct Pending {
     code: CommandCode,
+    /// The key of the response HMAC.
     key: SecretBytes,
     sent_attributes: u8,
     hmac_omitted: bool,
@@ -1053,7 +1119,7 @@ pub struct HmacSession {
     session_key: SecretBytes,
     nonce_tpm: Vec<u8>,
     nonce_caller: Vec<u8>,
-    bind: Option<Name>,
+    bind: Option<BindRecord>,
     knobs: SessionKnobs,
     symmetric: SessionSymmetric,
     state: SessionState,
@@ -1109,11 +1175,16 @@ impl HmacSession {
         &self.nonce_caller
     }
 
-    /// Whether `name` is the Name the session was bound to at start. The TPM compares Names; the caller decides the
-    /// [`AuthTarget`] of each use and can ask here (an NV index's Name changes when it is written, Part 1 19.6.8 NOTE 6).
+    /// Whether the entity with this Name and this `authValue`, both as they are now, is the one the session was bound to
+    /// at start. The TPM binds to the two together (Part 1 19.6.10; Part 4 `SessionComputeBoundEntity`), so an entity
+    /// whose authValue has changed is no longer bound although its Name is the same: use
+    /// [`AuthTarget::OtherEntity`] for it. An NV Index's Name also changes when it is first written (19.6.10 NOTE 6).
     #[must_use]
-    pub fn is_bound_to(&self, name: &Name) -> bool {
-        self.bind.as_ref() == Some(name)
+    pub fn is_bound_to(&self, name: &Name, auth_value: &AuthValue) -> bool {
+        self.bind.as_ref().is_some_and(|b| {
+            let same_auth = constant_time_eq(b.auth.expose(), trimmed(auth_value.expose()));
+            b.name == *name && same_auth
+        })
     }
 
     /// Mark the session unusable because a command may or may not have reached the TPM (a transport failure). The nonce
@@ -1167,7 +1238,8 @@ impl HmacSession {
             command.names,
             command.parameters,
         )?;
-        let key = self.hmac_key(usage);
+        let key = self.hmac_key(usage.auth_value.expose(), usage.target);
+        let response_key = authorization_after(command).map(|new| self.hmac_key(new, usage.target));
         let mut nonce = alloc::vec![0u8; nonce_len];
         crypto.random(&mut nonce)?;
         let attrs = [usage.attributes.raw()];
@@ -1188,7 +1260,7 @@ impl HmacSession {
         self.state = SessionState::Awaiting;
         self.pending = Some(Pending {
             code: command.code,
-            key,
+            key: response_key.unwrap_or(key),
             sent_attributes: attrs[0],
             hmac_omitted,
             protected: false,
@@ -1203,12 +1275,12 @@ impl HmacSession {
 
     /// `sessionKey || authValue` (trailing zeros of the `authValue` removed, 19.6.5 NOTE 2), or `sessionKey` alone for the
     /// bound entity.
-    fn hmac_key(&self, usage: &Use<'_>) -> SecretBytes {
-        let mut k = self.session_key.expose().to_vec();
-        if usage.target == AuthTarget::OtherEntity {
-            k.extend_from_slice(trimmed(usage.auth_value.expose()));
-        }
-        SecretBytes::new(k)
+    fn hmac_key(&self, auth_value: &[u8], target: AuthTarget) -> SecretBytes {
+        let auth: &[u8] = match target {
+            AuthTarget::OtherEntity => trimmed(auth_value),
+            AuthTarget::BoundEntity => &[],
+        };
+        joined(self.session_key.expose(), auth)
     }
 
     /// Check the response to the command last authorized and roll the nonces. `index` is the position of this session's
@@ -1293,14 +1365,15 @@ impl HmacSession {
         }
         let sent = pending.sent_attributes;
         let got = block.attributes;
-        let continue_ok = sent & attr::CONTINUE_SESSION == 0 || got & attr::CONTINUE_SESSION != 0;
-        if (sent & !attr::CONTINUE_SESSION) != (got & !attr::CONTINUE_SESSION) || !continue_ok {
+        // a copy, except that the TPM may CLEAR continueSession (Part 1 Table 15); it never SETs it
+        let cleared_only = sent & !got;
+        if got & !sent != 0 || cleared_only & !attr::CONTINUE_SESSION != 0 {
             return Err(SessionError::ResponseAttributes { sent, got });
         }
-        if pending.hmac_omitted {
-            if !block.hmac.is_empty() {
-                return Err(SessionError::ResponseHmacUnexpected);
-            }
+        if pending.hmac_omitted && block.hmac.is_empty() {
+            // 19.6.15: answered in the form of the command
+        } else if pending.hmac_omitted && pending.key.is_empty() {
+            return Err(SessionError::ResponseHmacUnexpected);
         } else {
             let rp = rp_hash(
                 crypto,
@@ -1439,27 +1512,33 @@ fn transform<C: Crypto + ?Sized>(
 }
 
 impl HmacSession {
-    /// `sessionValue` of Part 1 21.1.
-    fn session_value(&self, role: &SessionRole<'_>, trim: AuthTrim) -> SecretBytes {
-        let mut v = self.session_key.expose().to_vec();
-        if let SessionRole::Authorization { auth_value, .. } = role {
-            match trim {
-                AuthTrim::Strip => v.extend_from_slice(trimmed(auth_value.expose())),
-                AuthTrim::Keep => v.extend_from_slice(auth_value.expose()),
+    /// `sessionValue` of Part 1 21.1. `changed` replaces the role's `authValue` (module documentation).
+    fn session_value(
+        &self,
+        role: &SessionRole<'_>,
+        changed: Option<&[u8]>,
+        trim: AuthTrim,
+    ) -> SecretBytes {
+        let auth: &[u8] = match role {
+            SessionRole::Authorization { auth_value, .. } => {
+                let auth = changed.unwrap_or_else(|| auth_value.expose());
+                match trim {
+                    AuthTrim::Strip => trimmed(auth),
+                    AuthTrim::Keep => auth,
+                }
             }
-        }
-        SecretBytes::new(v)
+            SessionRole::Additional => &[],
+        };
+        joined(self.session_key.expose(), auth)
     }
 
     /// The command HMAC key of 19.6.5 for a role.
     fn role_key(&self, role: &SessionRole<'_>) -> SecretBytes {
         match *role {
-            SessionRole::Authorization { auth_value, target } => self.hmac_key(&Use {
-                auth_value,
-                target,
-                attributes: SessionAttributes::NONE,
-            }),
-            SessionRole::Additional => SecretBytes::new(self.session_key.expose().to_vec()),
+            SessionRole::Authorization { auth_value, target } => {
+                self.hmac_key(auth_value.expose(), target)
+            }
+            SessionRole::Additional => joined(self.session_key.expose(), &[]),
         }
     }
 }
@@ -1558,7 +1637,9 @@ pub fn authorize_command<C: Crypto + ?Sized>(
     let mut parameters = command.parameters.to_vec();
     if let (Some(i), Some(range)) = (decrypt, data) {
         let e = &entries[i];
-        let value = e.session.session_value(&e.role, knobs.session_value_auth);
+        let value = e
+            .session
+            .session_value(&e.role, None, knobs.session_value_auth);
         let kdf = SessionKdf {
             hash: e.session.alg,
             session_value: value.expose(),
@@ -1589,6 +1670,9 @@ pub fn authorize_command<C: Crypto + ?Sized>(
             extra.extend_from_slice(&entries[n].session.nonce_tpm);
         }
     }
+
+    // Only the first authorization is of an entity whose authValue a command can change.
+    let changed = authorization_after(command);
 
     let mut blocks = Vec::with_capacity(entries.len());
     let mut pending = Vec::with_capacity(entries.len());
@@ -1622,9 +1706,15 @@ pub fn authorize_command<C: Crypto + ?Sized>(
             attributes: attrs[0],
             hmac,
         });
+        let response_key = match e.role {
+            SessionRole::Authorization { target, .. } if i == 0 => {
+                changed.map(|new| e.session.hmac_key(new, target))
+            }
+            _ => None,
+        };
         pending.push(Pending {
             code: command.code,
-            key,
+            key: response_key.unwrap_or(key),
             sent_attributes: attrs[0],
             hmac_omitted,
             protected: true,
@@ -1632,9 +1722,11 @@ pub fn authorize_command<C: Crypto + ?Sized>(
     }
     let decryption = encrypt.map(|index| ResponseDecryption {
         index,
-        session_value: entries[index]
-            .session
-            .session_value(&entries[index].role, knobs.session_value_auth),
+        session_value: entries[index].session.session_value(
+            &entries[index].role,
+            changed.filter(|_| index == 0),
+            knobs.session_value_auth,
+        ),
     });
 
     // Nothing can fail from here on.

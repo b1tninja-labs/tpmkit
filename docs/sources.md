@@ -273,3 +273,15 @@ constants (not read).
 extern` block and unsafe calls; no page documents another way (the RPC the DLL speaks is not described). The workspace
 lint is `unsafe_code = "forbid"`, which a crate inheriting it cannot lift, so `tpmkit-tbs` would need its own `[lints]`
 table (invariant 8), or a dependency that holds the FFI (none has been reviewed).
+
+## Response-time authValue, binding and response tags (read 2026-12-25, Rev 01.59)
+
+From the text extraction of the pinned PDFs.
+
+- Part 3 24.6, 24.8, 31.15: the response HMAC of `TPM2_Clear` under lockoutAuth, `TPM2_HierarchyChangeAuth` and
+  `TPM2_NV_ChangeAuth` uses the new authValue. 12.8 (`ObjectChangeAuth`) keeps the old one; 31.5 the Empty Buffer.
+- Part 4 `ComputeResponseHMAC` and `BuildResponseSession`: `includeAuth` is decided with the command, the authValue is
+  read when the response is made.
+- Part 1 19.6.10, Part 4 `SessionComputeBoundEntity`: the bind value is the Name combined with the authValue.
+- Part 1 Table 15 (`continueSession` may be CLEAR in the response), 19.6.15, 18.1 (one to three sessions), 18.5.
+- Part 3 5.9 and 6.1, Part 2 6.6.1: response tags; 10.5.3 (`TPM2B_NAME`), Table 155 (`TPMS_SCHEME_XOR`).

@@ -512,13 +512,27 @@ pub fn success_response<'a>(
     }
 }
 
+/// A success response to one of this module's commands, all built without sessions: the response tag is that of the
+/// command (Part 3 6.1).
+fn no_sessions_response<'a>(
+    buf: &'a [u8],
+    limits: &FramingLimits,
+) -> Result<SuccessResponse<'a>, ResponseError> {
+    let r = success_response(buf, 0, limits)?;
+    if r.tag == SessionsTag::NoSessions {
+        Ok(r)
+    } else {
+        Err(FramingError::UnexpectedTag.into())
+    }
+}
+
 /// Parse a response that has no parameters (`TPM2_Startup`, `TPM2_Shutdown`).
 ///
 /// # Errors
 /// [`ResponseError::Tpm`] for a TPM error, [`ResponseError::UnexpectedParameters`] if parameters are present, the framing
 /// errors.
 pub fn parse_empty_response(buf: &[u8], limits: &CommandLimits) -> Result<(), ResponseError> {
-    let r = success_response(buf, 0, &limits.framing)?;
+    let r = no_sessions_response(buf, &limits.framing)?;
     if r.parameters.is_empty() {
         Ok(())
     } else {
@@ -737,7 +751,7 @@ pub fn parse_get_capability_response<'a>(
     buf: &'a [u8],
     limits: &CommandLimits,
 ) -> Result<GetCapabilityResponse<'a>, ResponseError> {
-    let resp = success_response(buf, 0, &limits.framing)?;
+    let resp = no_sessions_response(buf, &limits.framing)?;
     let mut r = Reader::new(resp.parameters);
     let more_data = yes_no(&mut r)?;
     let capability = Capability(r.u32()?);
@@ -886,7 +900,7 @@ pub fn parse_pcr_read_response<'a>(
     buf: &'a [u8],
     limits: &CommandLimits,
 ) -> Result<PcrReadResponse<'a>, ResponseError> {
-    let resp = success_response(buf, 0, &limits.framing)?;
+    let resp = no_sessions_response(buf, &limits.framing)?;
     let mut r = Reader::new(resp.parameters);
     let update_counter = r.u32()?;
     let selection_out = r.list(limits.pcr_banks, |r| {

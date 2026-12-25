@@ -61,6 +61,7 @@ use core::fmt;
 
 use crate::constants::{Alg, HandleType, PermanentHandle};
 use crate::crypto::{Crypto, CryptoError, MAX_DIGEST_SIZE};
+use crate::operate::hash_digest_size;
 
 /// The longest Name: a `TPMT_HA` of the largest digest the [`Crypto`] trait carries.
 pub const MAX_NAME_SIZE: usize = 2 + MAX_DIGEST_SIZE;
@@ -591,14 +592,23 @@ impl Name {
         }
     }
 
-    /// Read a Name from its bytes, as carried in a `TPM2B_NAME`: empty, four octets (a handle), or `nameAlg` plus at least one
-    /// digest octet.
+    /// Read a Name from its bytes, as carried in a `TPM2B_NAME`: empty, four octets (a handle), or `nameAlg` plus its
+    /// digest (Part 2 10.5.3). For a `nameAlg` this crate has no digest size for, any length from one digest octet up.
     ///
     /// # Errors
-    /// [`NameError::InvalidNameSize`] for 1 or 2 octets or more than [`MAX_NAME_SIZE`].
+    /// [`NameError::InvalidNameSize`] for 1 or 2 octets, more than [`MAX_NAME_SIZE`], or a digest whose size is not that of
+    /// a known `nameAlg`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, NameError> {
         let n = bytes.len();
         if n == 1 || n == 2 || n > MAX_NAME_SIZE {
+            return Err(NameError::InvalidNameSize(n));
+        }
+        // a handle (four octets) has no nameAlg
+        let digest_size = match bytes {
+            [a, b, ..] if n != HANDLE_SIZE => hash_digest_size(Alg(u16::from_be_bytes([*a, *b]))),
+            _ => None,
+        };
+        if digest_size.is_some_and(|size| size + 2 != n) {
             return Err(NameError::InvalidNameSize(n));
         }
         let mut buf = [0u8; MAX_NAME_SIZE];

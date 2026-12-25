@@ -694,3 +694,68 @@ fn error_response_stays_visible_under_a_total_limit_tuned_for_success() {
         Err(FramingError::Marshal(MarshalError::SizeOutOfRange { .. }))
     ));
 }
+
+#[test]
+fn an_authorization_area_holds_one_to_three_sessions_whatever_the_limits() {
+    // Part 1 18.1
+    let l = FramingLimits::unbounded();
+    for count in [0usize, 4] {
+        let blocks = vec![the_block(); count];
+        let built = build_command(
+            &mut [0u8; 256],
+            SessionsTag::Sessions,
+            CODE,
+            &[],
+            &blocks,
+            &[],
+            &l,
+        );
+        assert!(
+            matches!(
+                built,
+                Err(FramingError::Marshal(MarshalError::CountOutOfRange { count: c, .. })) if c == count
+            ),
+            "{count} built"
+        );
+    }
+    // Constructed: a sessions response with parameterSize 0 and nothing after it
+    let none = [
+        0x80, 0x02, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    assert!(matches!(
+        parse_response(&none, 0, &l),
+        Err(FramingError::Marshal(MarshalError::CountOutOfRange {
+            count: 0,
+            ..
+        }))
+    ));
+    // Constructed: a sessions command with authorizationSize 0
+    let cmd = [
+        0x80, 0x02, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x01, 0x44, 0x00, 0x00, 0x00, 0x00,
+    ];
+    assert!(matches!(
+        parse_command(&cmd, 0, &l),
+        Err(FramingError::Marshal(MarshalError::CountOutOfRange {
+            count: 0,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn an_error_response_has_a_tag_of_6_6_1() {
+    let l = FramingLimits::unbounded();
+    let mut rsp = RSP_ERROR;
+    rsp[1] = 0x02;
+    assert_eq!(
+        parse_response(&rsp, 0, &l),
+        Err(FramingError::UnexpectedTag)
+    );
+    // TPM_ST_RSP_COMMAND, for a TPM 1.2 style refusal
+    rsp[0] = 0x00;
+    rsp[1] = 0xC4;
+    assert!(matches!(
+        parse_response(&rsp, 0, &l),
+        Ok(Response::Error(_))
+    ));
+}
