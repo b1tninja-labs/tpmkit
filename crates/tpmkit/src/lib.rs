@@ -15,6 +15,7 @@ pub mod constants;
 pub mod crypto;
 pub mod framing;
 pub mod handles;
+pub mod hierarchy;
 pub mod marshal;
 pub mod object;
 pub mod operate;
