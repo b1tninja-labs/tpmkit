@@ -547,7 +547,7 @@ pub enum SessionSymmetric {
     Null,
     /// `TPM_ALG_XOR` with its hash selector.
     Xor {
-        /// The hash in the `keyBits` slot.
+        /// The hash in the `keyBits` position.
         hash: Alg,
     },
     /// `TPM_ALG_AES` in CFB mode.
@@ -1502,12 +1502,12 @@ fn arrange(
         {
             return Err(unfit);
         }
-        for (on, slot) in [
+        for (on, place) in [
             (e.attributes.decrypt(), &mut decrypt),
             (e.attributes.encrypt(), &mut encrypt),
         ] {
             if on {
-                if slot.replace(index).is_some() {
+                if place.replace(index).is_some() {
                     return Err(unfit);
                 }
                 if e.session.symmetric == SessionSymmetric::Null {
