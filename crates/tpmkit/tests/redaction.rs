@@ -430,6 +430,11 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("VerifiedTicket", "digest"), // a ticket the TPM hands out in a response
     ("VerifyRequest", "digest"), // the digest whose signature is checked
     ("RsaDecryptRequest", "cipher_text, label"), // ciphertext and the OAEP label, both sent as parameters
+    ("Creation", "outside_info"),                   // the caller's public data, returned in creationData
+    ("CreationEvidence", "data_raw, hash"),         // creationData and its digest
+    ("CreatePrimaryResponse", "public_area"),       // a public area
+    ("ReadPublicResponse", "public_area"),          // a public area
+    ("PublicKeyComponents", "modulus, x, y"),       // a public key
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
