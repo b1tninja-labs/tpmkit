@@ -133,3 +133,14 @@ that a code review of volatile writes can supply. If the owner wants a guarantee
   cryptokit matches the working tree; whether cryptokit compiles on 1.85 specifically; whether Wycheproof OAEP vectors
   are in cryptokit's pinned set; that the TPM Library revision (D2) fixes the CFB segment size and OAEP hash choices
   (primitives note section 11).
+
+## Checked against Rev 01.59 (2026-12-25)
+
+D2 has since selected Rev 01.59 with errata 1.8. The text above is left as written. This note quotes no Library number,
+size, table or clause, so there is nothing to renumber. Its facts about cryptokit and the `zeroize` crate do not depend
+on the Library revision and were not re-read.
+
+Its open item "that the Library revision fixes the CFB segment size and OAEP hash choices": in the 01.59 text the CFB
+clauses (P1 11.4.7.2, 21.3) still name no segment size, so D2 does not settle it. The OAEP hash choice was not checked.
+Two related points did change or move: the KDF clause is P1 11.4.10 (it was 11.4.9 in 01.38), and 01.59 includes the
+errata 1.16 wording on the zero octet that ends a KDF label.
