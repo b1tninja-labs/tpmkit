@@ -1,0 +1,1094 @@
+//! HMAC authorization sessions, sans I/O: `TPM2_StartAuthSession` (builder and response parser), the session key, the
+//! nonce roll, `cpHash` and `rpHash`, the authorization HMAC of a command and the check of the HMAC in a response.
+//!
+//! Basis, TCG TPM 2.0 Library Rev 01.59 (baseline, D2), read from the PDFs on 2026-12-24 and recorded in
+//! `docs/sources.md`; first read in Rev 01.38 (`docs/notes/read-crypto-primitives.md` section 3, `read-part1-core.md`
+//! 4.2 and 4.4, `read-part3-first-commands.md` 10). The equation numbers below are those of 01.59 (01.38 numbers them
+//! 16 to 28).
+//!
+//! - **Part 1 18.7, equation (15):** `cpHash = H_sessionAlg(commandCode {|| Name1 {|| Name2 {|| Name3}}} {|| parameters})`.
+//!   **18.8, equation (16):** `rpHash = H_sessionAlg(responseCode || commandCode {|| parameters})`; the handle area of a
+//!   response is not hashed, `authorizationSize` is not in `cpHash`, `parameterSize` is not in `rpHash`.
+//! - **19.6.5, equation (17):** `authHMAC = HMAC_sessionAlg((sessionKey || authValue), (pHash || nonceNewer || nonceOlder
+//!   {|| nonceTPMdecrypt} {|| nonceTPMencrypt} || sessionAttributes))`. For a command `pHash` is `cpHash`, `nonceNewer`
+//!   is the new `nonceCaller` and `nonceOlder` the last `nonceTPM`; for a response `pHash` is `rpHash`, `nonceNewer` is
+//!   the new `nonceTPM` and `nonceOlder` the `nonceCaller` of the command. Nonce size fields never enter (19.6.3.1,
+//!   19.6.3.2, the note after 19.6.5). Trailing zeros of an `authValue` are removed before it is used in the
+//!   authorization computation (19.6.5 NOTE 2).
+//! - **19.6.8, equation (18):** `sessionKey = KDFa(sessionAlg, (authValue_bind || salt), "ATH", nonceTPM, nonceCaller,
+//!   bits)`, `bits` the digest size of `sessionAlg`; the Empty Buffer when `tpmKey` and `bind` are both `TPM_RH_NULL`.
+//!   Equations (19), (20), (23), (25) are the unbound, bound, salted and salted-and-bound cases. Equations (21) and
+//!   (26) key an HMAC session's authorization with `sessionKey || authValue_entity`, and (22) and (26) with `sessionKey`
+//!   alone when the authorization is for the entity the session is bound to.
+//! - **19.6.3.2:** `nonceCaller` is at least 16 octets at start and at most the digest size of `authHash` (Part 3 11.1,
+//!   `TPM_RC_SIZE`); it sets the size of every `nonceTPM`; later `nonceCaller` values may be any size from zero up to the
+//!   initial size.
+//! - **19.6.15:** with an Empty Buffer key the caller may send an empty `hmac` or the HMAC under an empty key; the TPM
+//!   answers in the same form.
+//! - **19.6.17 and Table 32:** a session is closed by a successful command that has `continueSession` CLEAR; failure does
+//!   not close it.
+//! - **Part 3 11.1, Tables 15 and 16:** the command is `tpmKey`, `bind`, then `nonceCaller`, `encryptedSalt`, `sessionType`,
+//!   `symmetric`, `authHash`; the response is the session handle then `nonceTPM`. Part 2 Table 21 (`TPM_SE`), Table 32
+//!   (`TPMA_SESSION`), Tables 134 and 135 (the blocks), Table 140 (`TPMT_SYM_DEF`).
+//!
+//! # What is built, and what is not
+//!
+//! Built: an HMAC session (unbound, bound, salted, salted and bound) that authorizes commands and checks responses.
+//! The salt comes from the caller as a pair, the recovered `salt` and the `encryptedSalt` octets for the wire; producing
+//! that pair (RSA-OAEP, ECDH and KDFe) is **not** in this slice. Not built, each a typed [`Unsupported`]: policy and
+//! trial sessions, the `decrypt` and `encrypt` session attributes (parameter encryption is a later row, and so the
+//! `nonceTPMdecrypt` and `nonceTPMencrypt` terms are never needed), the audit attributes, and any `symmetric`
+//! other than `TPM_ALG_NULL`.
+//!
+//! # Knobs, no default
+//!
+//! [`SessionKnobs`] holds the points the sources leave open or optional. A caller states each; the crate has no
+//! `Default`. Whether the TPM agrees is for a real TPM to show.
+//!
+//! - [`AuthTrim`] for the `authValue_bind` inside the session-key KDF. The text strips trailing zeros "in an authorization
+//!   computation" (19.6.5 NOTE 2) but equation (18) does not say it for the KDF (`docs/design/tpm-keys.md` Q4). The
+//!   choice changes the key only for a salted session: HMAC zero-pads a short key, so with nothing after the `authValue`
+//!   trailing zeros make no difference.
+//! - [`EmptyKeyHmac`] for the 19.6.15 option.
+//! - **Which authValue keys a command** is not a knob but an input: each use says whether it authorizes the entity the
+//!   session is bound to ([`AuthTarget`]); [`HmacSession::is_bound_to`] compares Names for the caller. The same decision
+//!   keys the response check (19.6.8: the TPM does not use the bound authValue in the response either).
+//!
+//! # Failure and the nonce roll
+//!
+//! After a success response both nonces roll: `nonceCaller` is the one sent, `nonceTPM` the one received. The text does
+//! not say whether the TPM rolls `nonceTPM` after a command that fails, so a session that saw a failure (a non-success
+//! response, a response that does not verify, or a command that may or may not have reached the TPM, see
+//! [`HmacSession::abandon`]) is [`SessionState::Poisoned`] and refuses any further use. Response authorization blocks
+//! exist only on success; an error response is the bare header (Part 1 18.2).
+//!
+//! # Secrets
+//!
+//! The session key and the HMAC key live in [`SecretBytes`] (redacted in `Debug`, wiped on drop). The HMAC value on the
+//! wire is not secret. Errors carry lengths, indices and codes only. The comparison of a response HMAC is
+//! [`constant_time_eq`].
+
+// KDFa, KDFe, cpHash and the like are the specification's names, not identifiers to backtick everywhere.
+#![allow(clippy::doc_markdown)]
+
+use alloc::vec::Vec;
+use core::fmt;
+
+use crate::auth::AuthValue;
+use crate::commands::{CommandLimits, TpmError};
+use crate::constants::{Alg, CommandCode, PermanentHandle, ResponseCode, SessionType};
+use crate::crypto::{Crypto, CryptoError, LABEL_ATH, MAX_DIGEST_SIZE, kdfa_secret};
+use crate::framing::{
+    AuthorizationCommand, FramingError, Response, SessionsTag, build_command, parse_response,
+};
+use crate::handles::{Handle, HandleKindError, HmacSessionHandle, Name};
+use crate::marshal::{Limit, MarshalError, Reader, Writer};
+use crate::secret::SecretBytes;
+
+/// The smallest `nonceCaller` at start (Part 1 19.6.3.2, Part 3 11.1).
+pub const MIN_START_NONCE: usize = 16;
+
+/// The most Names `cpHash` takes (Part 1 18.7, equation (15): `Name1` to `Name3`).
+pub const MAX_CPHASH_NAMES: usize = 3;
+
+/// `TPMA_SESSION` bits (Part 2 Table 32).
+mod attr {
+    pub const CONTINUE_SESSION: u8 = 0x01;
+    pub const AUDIT_EXCLUSIVE: u8 = 0x02;
+    pub const AUDIT_RESET: u8 = 0x04;
+    pub const RESERVED: u8 = 0x18;
+    pub const DECRYPT: u8 = 0x20;
+    pub const ENCRYPT: u8 = 0x40;
+    pub const AUDIT: u8 = 0x80;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// What this slice does not build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unsupported {
+    /// The `decrypt` or `encrypt` attribute: parameter encryption is a later row.
+    ParameterEncryption,
+    /// An audit attribute (`audit`, `auditExclusive`, `auditReset`).
+    Audit,
+    /// A session type other than `TPM_SE_HMAC`.
+    SessionType(SessionType),
+}
+
+/// Why a session operation did not happen. Carries lengths, indices, codes and attribute octets; never key, nonce or
+/// authorization bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SessionError {
+    /// A feature this slice does not build.
+    Unsupported(Unsupported),
+    /// The cryptography backend failed.
+    Crypto(CryptoError),
+    /// The command did not frame.
+    Framing(FramingError),
+    /// A value did not marshal or unmarshal.
+    Marshal(MarshalError),
+    /// The TPM returned a non-success code. Poisons the session that was in the exchange.
+    Tpm(TpmError),
+    /// The session handle in the response is not an HMAC session handle.
+    SessionHandle(HandleKindError),
+    /// `nonceCaller` at start shorter than [`MIN_START_NONCE`].
+    NonceTooShort {
+        /// The length asked for.
+        len: usize,
+    },
+    /// A `nonceCaller` longer than allowed: at start the digest size of `authHash`, afterwards the initial size.
+    NonceTooLong {
+        /// The length asked for.
+        len: usize,
+        /// The largest allowed.
+        max: usize,
+    },
+    /// More Names than [`MAX_CPHASH_NAMES`].
+    TooManyNames {
+        /// How many were given.
+        count: usize,
+    },
+    /// The session attribute octet has a reserved bit SET (Part 2 Table 32, bits 4:3).
+    ReservedAttributeBits {
+        /// The octet.
+        attributes: u8,
+    },
+    /// `tpm_key` and `salt` disagree: a salt without a key, or a key without a salt.
+    SaltKeyMismatch,
+    /// The authorization names the bound entity but the session is not bound.
+    NotBound,
+    /// The session is closed (a success response had `continueSession` CLEAR).
+    SessionClosed,
+    /// The session saw a failure or an abandoned command and refuses reuse.
+    Poisoned,
+    /// A command is already awaiting its response.
+    ExchangePending,
+    /// There is no command awaiting a response.
+    NoExchangePending,
+    /// The response carries the no-sessions tag, so no authorization block.
+    NoAuthorizationArea,
+    /// The response has no authorization block at this index.
+    MissingAuthorizationBlock {
+        /// The index asked for.
+        index: usize,
+    },
+    /// `nonceTPM` has a size other than the initial `nonceCaller` size (Part 3 11.1, Part 1 19.6.3.2).
+    ResponseNonceSize {
+        /// The size set at start.
+        expected: usize,
+        /// The size received.
+        got: usize,
+    },
+    /// The response attributes are not a copy of the command's (Part 1 Table 15), `continueSession` aside.
+    ResponseAttributes {
+        /// The octet sent.
+        sent: u8,
+        /// The octet received.
+        got: u8,
+    },
+    /// The command's `hmac` was empty (19.6.15) and the response's is not.
+    ResponseHmacUnexpected,
+    /// The response HMAC does not match.
+    ResponseHmacMismatch,
+}
+
+impl From<CryptoError> for SessionError {
+    fn from(e: CryptoError) -> Self {
+        Self::Crypto(e)
+    }
+}
+impl From<FramingError> for SessionError {
+    fn from(e: FramingError) -> Self {
+        Self::Framing(e)
+    }
+}
+impl From<MarshalError> for SessionError {
+    fn from(e: MarshalError) -> Self {
+        Self::Marshal(e)
+    }
+}
+impl From<TpmError> for SessionError {
+    fn from(e: TpmError) -> Self {
+        Self::Tpm(e)
+    }
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(u) => write!(f, "not supported by this slice: {u:?}"),
+            Self::Crypto(e) => write!(f, "{e}"),
+            Self::Framing(e) => write!(f, "{e}"),
+            Self::Marshal(e) => write!(f, "{e}"),
+            Self::Tpm(e) => write!(f, "the TPM returned {:#x}", e.code().raw()),
+            Self::SessionHandle(e) => write!(f, "{e}"),
+            Self::NonceTooShort { len } => {
+                write!(
+                    f,
+                    "a start nonce of {len} octets is below {MIN_START_NONCE}"
+                )
+            }
+            Self::NonceTooLong { len, max } => {
+                write!(f, "a nonce of {len} octets is above the {max} allowed")
+            }
+            Self::TooManyNames { count } => {
+                write!(
+                    f,
+                    "{count} Names exceed the {MAX_CPHASH_NAMES} cpHash takes"
+                )
+            }
+            Self::ReservedAttributeBits { attributes } => {
+                write!(f, "session attributes {attributes:#04x} set a reserved bit")
+            }
+            Self::SaltKeyMismatch => f.write_str("a salt needs a tpmKey and a tpmKey needs a salt"),
+            Self::NotBound => f.write_str("the session is not bound to any entity"),
+            Self::SessionClosed => f.write_str("the session is closed"),
+            Self::Poisoned => f.write_str("the session saw a failure and refuses reuse"),
+            Self::ExchangePending => f.write_str("a command is awaiting its response"),
+            Self::NoExchangePending => f.write_str("no command is awaiting a response"),
+            Self::NoAuthorizationArea => f.write_str("the response has no authorization area"),
+            Self::MissingAuthorizationBlock { index } => {
+                write!(f, "the response has no authorization block {index}")
+            }
+            Self::ResponseNonceSize { expected, got } => {
+                write!(f, "nonceTPM of {got} octets, {expected} expected")
+            }
+            Self::ResponseAttributes { sent, got } => write!(
+                f,
+                "response attributes {got:#04x} are not a copy of {sent:#04x}"
+            ),
+            Self::ResponseHmacUnexpected => {
+                f.write_str("the response carries an hmac to a command that sent none")
+            }
+            Self::ResponseHmacMismatch => f.write_str("the response hmac does not verify"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for SessionError {}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Constant-time comparison, digests
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Equality of two octet strings whose comparison time does not depend on where they differ. The lengths are not secret
+/// and are compared first. Best effort at the source level, as [`crate::secret`] says of wiping.
+#[must_use]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    constant_time_eq_examined(a, b).0
+}
+
+/// [`constant_time_eq`] and the number of octet pairs it looked at: all of them when the lengths agree, none when they do
+/// not. The count is how a test shows that no early exit was introduced, since a timing difference cannot be asserted.
+#[must_use]
+pub fn constant_time_eq_examined(a: &[u8], b: &[u8]) -> (bool, usize) {
+    if a.len() != b.len() {
+        return (false, 0);
+    }
+    let mut diff = 0u8;
+    let mut examined = 0usize;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+        examined += 1;
+    }
+    (core::hint::black_box(diff) == 0, examined)
+}
+
+/// A digest or HMAC value of at most [`MAX_DIGEST_SIZE`] octets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Digest {
+    buf: [u8; MAX_DIGEST_SIZE],
+    len: usize,
+}
+
+impl Digest {
+    /// The octets.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl fmt::Debug for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Digest(len {})", self.len)
+    }
+}
+
+fn size_of_digest<C: Crypto + ?Sized>(c: &C, alg: Alg) -> Result<usize, SessionError> {
+    let n = c.digest_size(alg)?;
+    if n == 0 || n > MAX_DIGEST_SIZE {
+        return Err(CryptoError::Backend.into());
+    }
+    Ok(n)
+}
+
+fn hash_of<C: Crypto + ?Sized>(c: &C, alg: Alg, parts: &[&[u8]]) -> Result<Digest, SessionError> {
+    let len = size_of_digest(c, alg)?;
+    let mut buf = [0u8; MAX_DIGEST_SIZE];
+    c.hash(alg, parts, &mut buf[..len])?;
+    Ok(Digest { buf, len })
+}
+
+fn hmac_of<C: Crypto + ?Sized>(
+    c: &C,
+    alg: Alg,
+    key: &[u8],
+    parts: &[&[u8]],
+) -> Result<Digest, SessionError> {
+    let len = size_of_digest(c, alg)?;
+    let mut buf = [0u8; MAX_DIGEST_SIZE];
+    c.hmac(alg, key, parts, &mut buf[..len])?;
+    Ok(Digest { buf, len })
+}
+
+/// `cpHash` (Part 1 18.7, equation (15)): `H(commandCode || Name1 {|| Name2 {|| Name3}} || parameters)`. `names` are the
+/// Names of the command's handles in handle order (every handle, not only the authorized ones; an empty slice for a
+/// command with no handles). `parameters` are the marshalled parameters as sent (after encryption, if any).
+///
+/// # Errors
+/// [`SessionError::TooManyNames`], [`SessionError::Crypto`].
+pub fn cp_hash<C: Crypto + ?Sized>(
+    c: &C,
+    alg: Alg,
+    code: CommandCode,
+    names: &[Name],
+    parameters: &[u8],
+) -> Result<Digest, SessionError> {
+    if names.len() > MAX_CPHASH_NAMES {
+        return Err(SessionError::TooManyNames { count: names.len() });
+    }
+    let cc = code.raw().to_be_bytes();
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(2 + names.len());
+    parts.push(&cc);
+    for n in names {
+        parts.push(n.as_bytes());
+    }
+    parts.push(parameters);
+    hash_of(c, alg, &parts)
+}
+
+/// `rpHash` (Part 1 18.8, equation (16)): `H(responseCode || commandCode || parameters)`. The handle area of the response is
+/// not part of it.
+///
+/// # Errors
+/// [`SessionError::Crypto`].
+pub fn rp_hash<C: Crypto + ?Sized>(
+    c: &C,
+    alg: Alg,
+    response_code: ResponseCode,
+    code: CommandCode,
+    parameters: &[u8],
+) -> Result<Digest, SessionError> {
+    hash_of(
+        c,
+        alg,
+        &[
+            &response_code.raw().to_be_bytes(),
+            &code.raw().to_be_bytes(),
+            parameters,
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Knobs and attributes
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Whether trailing zero octets of an `authValue` are removed before it is used. Part 1 19.6.5 NOTE 2 says "always" for the
+/// authorization computation; equation (18) is silent for the session-key KDF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthTrim {
+    /// Remove trailing zero octets.
+    Strip,
+    /// Use the octets as given.
+    Keep,
+}
+
+/// What to send when the HMAC key is the Empty Buffer (Part 1 19.6.15 gives the caller both).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyKeyHmac {
+    /// Compute the HMAC under an empty key and send it.
+    Compute,
+    /// Send a zero-length `hmac`; the TPM then answers with a zero-length one.
+    Omit,
+}
+
+/// The open points, each stated by the caller. No `Default`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionKnobs {
+    /// Trailing zeros of `authValue_bind` in the session-key KDF.
+    pub kdf_bind_auth: AuthTrim,
+    /// The empty-key option of 19.6.15.
+    pub empty_key_hmac: EmptyKeyHmac,
+}
+
+/// The `TPMA_SESSION` octet of one use of a session (Part 2 Table 32). `decrypt`, `encrypt` and the audit bits can be
+/// carried but are refused by [`HmacSession::authorize`] as [`Unsupported`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SessionAttributes(u8);
+
+impl SessionAttributes {
+    /// No bit SET: the session is closed by a successful command.
+    pub const NONE: Self = Self(0);
+
+    /// From the octet; a reserved bit is an error.
+    ///
+    /// # Errors
+    /// [`SessionError::ReservedAttributeBits`].
+    pub const fn from_raw(raw: u8) -> Result<Self, SessionError> {
+        if raw & attr::RESERVED != 0 {
+            return Err(SessionError::ReservedAttributeBits { attributes: raw });
+        }
+        Ok(Self(raw))
+    }
+
+    /// The octet.
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+
+    const fn with(self, bit: u8, on: bool) -> Self {
+        if on {
+            Self(self.0 | bit)
+        } else {
+            Self(self.0 & !bit)
+        }
+    }
+
+    /// Set or clear `continueSession` (bit 0).
+    #[must_use]
+    pub const fn with_continue_session(self, on: bool) -> Self {
+        self.with(attr::CONTINUE_SESSION, on)
+    }
+
+    /// Set or clear `decrypt` (bit 5). Refused at use: parameter encryption is not built.
+    #[must_use]
+    pub const fn with_decrypt(self, on: bool) -> Self {
+        self.with(attr::DECRYPT, on)
+    }
+
+    /// Set or clear `encrypt` (bit 6). Refused at use: parameter encryption is not built.
+    #[must_use]
+    pub const fn with_encrypt(self, on: bool) -> Self {
+        self.with(attr::ENCRYPT, on)
+    }
+
+    /// Set or clear `audit` (bit 7). Refused at use: audit is not built.
+    #[must_use]
+    pub const fn with_audit(self, on: bool) -> Self {
+        self.with(attr::AUDIT, on)
+    }
+
+    /// `continueSession` is SET.
+    #[must_use]
+    pub const fn continue_session(self) -> bool {
+        self.0 & attr::CONTINUE_SESSION != 0
+    }
+
+    fn check_supported(self) -> Result<(), SessionError> {
+        if self.0 & (attr::DECRYPT | attr::ENCRYPT) != 0 {
+            return Err(SessionError::Unsupported(Unsupported::ParameterEncryption));
+        }
+        if self.0 & (attr::AUDIT | attr::AUDIT_EXCLUSIVE | attr::AUDIT_RESET) != 0 {
+            return Err(SessionError::Unsupported(Unsupported::Audit));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for SessionAttributes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SessionAttributes({:#04x})", self.0)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// TPM2_StartAuthSession
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The bind entity of a new session (the `bind` handle of Part 3 Table 15).
+#[derive(Debug)]
+pub enum Bind<'a> {
+    /// `TPM_RH_NULL`: not bound.
+    None,
+    /// An entity whose `authValue` joins the session key.
+    Entity {
+        /// The entity's handle.
+        handle: Handle,
+        /// Its Name now, kept to answer [`HmacSession::is_bound_to`].
+        name: Name,
+        /// Its `authValue`.
+        auth_value: &'a AuthValue,
+    },
+}
+
+/// The salt of a new session. Producing the pair is the caller's business (RSA-OAEP or ECDH, not in this slice).
+#[derive(Debug)]
+pub enum Salt<'a> {
+    /// `TPM_RH_NULL` as `tpmKey`, an Empty Buffer as `encryptedSalt`.
+    None,
+    /// A loaded key and a salt encrypted to it.
+    Supplied {
+        /// The `tpmKey` handle.
+        key: Handle,
+        /// The recovered salt, as the TPM will recover it. Secret.
+        salt: &'a [u8],
+        /// The `encryptedSalt` octets (the `TPM2B_ENCRYPTED_SECRET` buffer).
+        encrypted: &'a [u8],
+    },
+}
+
+/// What `TPM2_StartAuthSession` is asked for. The `symmetric` parameter is always `TPM_ALG_NULL` here.
+#[derive(Debug)]
+pub struct StartParameters<'a> {
+    /// `sessionType`; only `TPM_SE_HMAC` is built.
+    pub session_type: SessionType,
+    /// `authHash`: the session hash.
+    pub auth_hash: Alg,
+    /// The bind entity.
+    pub bind: Bind<'a>,
+    /// The salt.
+    pub salt: Salt<'a>,
+}
+
+/// A `TPM2_StartAuthSession` ready to send, and the state to finish it with the response.
+#[derive(Debug)]
+pub struct SessionStart {
+    alg: Alg,
+    session_type: SessionType,
+    tpm_key: Handle,
+    bind_handle: Handle,
+    bind_name: Option<Name>,
+    nonce_caller: Vec<u8>,
+    encrypted_salt: Vec<u8>,
+    /// `authValue_bind || salt`, the KDF key; `None` for an unbound, unsalted session.
+    kdf_key: Option<SecretBytes>,
+    knobs: SessionKnobs,
+}
+
+fn trimmed(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    &bytes[..end]
+}
+
+impl SessionStart {
+    /// Prepare the command: draw `nonce_len` octets from [`Crypto::random`] as `nonceCaller`.
+    ///
+    /// # Errors
+    /// [`SessionError::Unsupported`] for a session type other than HMAC, [`SessionError::NonceTooShort`] below 16,
+    /// [`SessionError::NonceTooLong`] above the digest size of `auth_hash`, [`SessionError::SaltKeyMismatch`],
+    /// [`SessionError::Crypto`].
+    pub fn new<C: Crypto + ?Sized>(
+        crypto: &mut C,
+        knobs: SessionKnobs,
+        params: &StartParameters<'_>,
+        nonce_len: usize,
+    ) -> Result<Self, SessionError> {
+        if params.session_type != SessionType::HMAC {
+            return Err(SessionError::Unsupported(Unsupported::SessionType(
+                params.session_type,
+            )));
+        }
+        let digest = size_of_digest(crypto, params.auth_hash)?;
+        if nonce_len < MIN_START_NONCE {
+            return Err(SessionError::NonceTooShort { len: nonce_len });
+        }
+        if nonce_len > digest {
+            return Err(SessionError::NonceTooLong {
+                len: nonce_len,
+                max: digest,
+            });
+        }
+        let null = Handle(PermanentHandle::NULL.raw());
+        let (bind_handle, bind_name, bind_auth): (Handle, Option<Name>, Option<&AuthValue>) =
+            match &params.bind {
+                Bind::None => (null, None, None),
+                Bind::Entity {
+                    handle,
+                    name,
+                    auth_value,
+                } => (*handle, Some(*name), Some(*auth_value)),
+            };
+        let (tpm_key, salt, encrypted): (Handle, Option<&[u8]>, &[u8]) = match &params.salt {
+            Salt::None => (null, None, &[]),
+            Salt::Supplied {
+                key,
+                salt,
+                encrypted,
+            } => {
+                if encrypted.is_empty() {
+                    return Err(SessionError::SaltKeyMismatch);
+                }
+                (*key, Some(*salt), *encrypted)
+            }
+        };
+        let kdf_key = if bind_auth.is_none() && salt.is_none() {
+            None
+        } else {
+            let mut k: Vec<u8> = Vec::new();
+            if let Some(a) = bind_auth {
+                match knobs.kdf_bind_auth {
+                    AuthTrim::Strip => k.extend_from_slice(trimmed(a.expose())),
+                    AuthTrim::Keep => k.extend_from_slice(a.expose()),
+                }
+            }
+            if let Some(s) = salt {
+                k.extend_from_slice(s);
+            }
+            Some(SecretBytes::new(k))
+        };
+        let mut nonce_caller = alloc::vec![0u8; nonce_len];
+        crypto.random(&mut nonce_caller)?;
+        Ok(Self {
+            alg: params.auth_hash,
+            session_type: params.session_type,
+            tpm_key,
+            bind_handle,
+            bind_name,
+            nonce_caller,
+            encrypted_salt: encrypted.to_vec(),
+            kdf_key,
+            knobs,
+        })
+    }
+
+    /// The `nonceCaller` that goes on the wire.
+    #[must_use]
+    pub fn nonce_caller(&self) -> &[u8] {
+        &self.nonce_caller
+    }
+
+    /// Build the command (tag `TPM_ST_NO_SESSIONS`, handles `tpmKey` then `bind`, parameters in the order of Part 3
+    /// Table 15 with `symmetric` = `TPM_ALG_NULL`). Returns the number of octets written.
+    ///
+    /// # Errors
+    /// [`SessionError::Framing`], [`SessionError::Marshal`].
+    pub fn build(&self, out: &mut [u8], limits: &CommandLimits) -> Result<usize, SessionError> {
+        let mut params = alloc::vec![0u8; 2 + self.nonce_caller.len() + 2 + self.encrypted_salt.len() + 1 + 2 + 2];
+        let mut w = Writer::new(&mut params);
+        w.tpm2b(&self.nonce_caller, limits.framing.nonce)?;
+        w.tpm2b(&self.encrypted_salt, Limit::at_most(usize::from(u16::MAX)))?;
+        w.u8(self.session_type.raw())?;
+        w.u16(Alg::NULL.raw())?;
+        w.u16(self.alg.raw())?;
+        let n = w.position();
+        Ok(build_command(
+            out,
+            SessionsTag::NoSessions,
+            CommandCode::START_AUTH_SESSION,
+            &[self.tpm_key.0, self.bind_handle.0],
+            &[],
+            &params[..n],
+            &limits.framing,
+        )?)
+    }
+
+    /// Parse the response and, on success, derive the session key and return the session.
+    ///
+    /// # Errors
+    /// [`SessionError::Tpm`] for a non-success code, [`SessionError::Framing`], [`SessionError::Marshal`],
+    /// [`SessionError::SessionHandle`] for a handle that is not an HMAC session, [`SessionError::ResponseNonceSize`] for a `nonceTPM` whose size is not
+    /// that of `nonceCaller`, [`SessionError::Crypto`].
+    pub fn finish<C: Crypto + ?Sized>(
+        self,
+        crypto: &C,
+        response: &[u8],
+        limits: &CommandLimits,
+    ) -> Result<HmacSession, SessionError> {
+        let ok = match parse_response(response, 1, &limits.framing)? {
+            Response::Error(e) => {
+                TpmError::check(e.code)?;
+                return Err(FramingError::UnexpectedTag.into());
+            }
+            Response::Success(s) => s,
+        };
+        let raw = ok.handles.get(0).ok_or(MarshalError::Truncated {
+            needed: 4,
+            available: 0,
+        })?;
+        let handle = HmacSessionHandle::new(raw).map_err(SessionError::SessionHandle)?;
+        let mut r = Reader::new(ok.parameters);
+        let nonce_tpm = r.tpm2b(limits.framing.nonce)?.to_vec();
+        r.finish()?;
+        if nonce_tpm.len() != self.nonce_caller.len() {
+            return Err(SessionError::ResponseNonceSize {
+                expected: self.nonce_caller.len(),
+                got: nonce_tpm.len(),
+            });
+        }
+        let digest = size_of_digest(crypto, self.alg)?;
+        let session_key = match &self.kdf_key {
+            None => SecretBytes::new(Vec::new()),
+            Some(k) => {
+                let bits = u32::try_from(digest * 8).map_err(|_| CryptoError::RequestTooLarge)?;
+                kdfa_secret(
+                    crypto,
+                    self.alg,
+                    k.expose(),
+                    LABEL_ATH,
+                    &nonce_tpm,
+                    &self.nonce_caller,
+                    bits,
+                )?
+            }
+        };
+        Ok(HmacSession {
+            handle,
+            alg: self.alg,
+            nonce_size: self.nonce_caller.len(),
+            session_key,
+            nonce_tpm,
+            nonce_caller: self.nonce_caller,
+            bind: self.bind_name,
+            knobs: self.knobs,
+            state: SessionState::Ready,
+            pending: None,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The session
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Where a session is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    /// Can authorize a command.
+    Ready,
+    /// A command went out and its response has not been checked.
+    Awaiting,
+    /// A success response had `continueSession` CLEAR: the TPM has flushed the session.
+    Closed,
+    /// A failure was seen; the nonce state is unknown (see the module documentation). No further use.
+    Poisoned,
+}
+
+/// Whose `authValue` joins the key of one authorization (Part 1 19.6.8 equations (21) and (22)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthTarget {
+    /// The authorization is for the entity the session is bound to: the key is `sessionKey` alone.
+    BoundEntity,
+    /// Any other entity: the key is `sessionKey || authValue`.
+    OtherEntity,
+}
+
+/// The command a session is asked to authorize.
+#[derive(Debug, Clone, Copy)]
+pub struct CommandParts<'a> {
+    /// The command code.
+    pub code: CommandCode,
+    /// The Names of the command's handles, in handle order, at most [`MAX_CPHASH_NAMES`].
+    pub names: &'a [Name],
+    /// The marshalled command parameters as they go on the wire.
+    pub parameters: &'a [u8],
+}
+
+/// One use of a session to authorize a command.
+#[derive(Debug, Clone, Copy)]
+pub struct Use<'a> {
+    /// The `authValue` of the authorized entity (ignored when `target` is [`AuthTarget::BoundEntity`]).
+    pub auth_value: &'a AuthValue,
+    /// Whose key applies.
+    pub target: AuthTarget,
+    /// The attribute octet to send.
+    pub attributes: SessionAttributes,
+}
+
+/// An authorization block ready for [`build_command`], from [`HmacSession::authorize`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedAuthorization {
+    session_handle: u32,
+    nonce: Vec<u8>,
+    attributes: u8,
+    hmac: Vec<u8>,
+}
+
+impl IssuedAuthorization {
+    /// The block as the framing layer takes it.
+    #[must_use]
+    pub fn block(&self) -> AuthorizationCommand<'_> {
+        AuthorizationCommand {
+            session_handle: self.session_handle,
+            nonce: &self.nonce,
+            attributes: self.attributes,
+            hmac: &self.hmac,
+        }
+    }
+}
+
+struct Pending {
+    code: CommandCode,
+    key: SecretBytes,
+    sent_attributes: u8,
+    hmac_omitted: bool,
+}
+
+/// An HMAC session: the key, the alg and the nonces, advanced one exchange at a time. Redacts in `Debug`, wiped on drop.
+pub struct HmacSession {
+    handle: HmacSessionHandle,
+    alg: Alg,
+    nonce_size: usize,
+    session_key: SecretBytes,
+    nonce_tpm: Vec<u8>,
+    nonce_caller: Vec<u8>,
+    bind: Option<Name>,
+    knobs: SessionKnobs,
+    state: SessionState,
+    pending: Option<Pending>,
+}
+
+impl fmt::Debug for HmacSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacSession")
+            .field("handle", &self.handle)
+            .field("alg", &self.alg)
+            .field("state", &self.state)
+            .field("nonce_size", &self.nonce_size)
+            .field("session_key", &self.session_key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HmacSession {
+    /// The session handle.
+    #[must_use]
+    pub const fn handle(&self) -> HmacSessionHandle {
+        self.handle
+    }
+
+    /// The session hash.
+    #[must_use]
+    pub const fn alg(&self) -> Alg {
+        self.alg
+    }
+
+    /// The life-cycle state.
+    #[must_use]
+    pub const fn state(&self) -> SessionState {
+        self.state
+    }
+
+    /// The `nonceTPM` the next command will use as `nonceOlder`.
+    #[must_use]
+    pub fn nonce_tpm(&self) -> &[u8] {
+        &self.nonce_tpm
+    }
+
+    /// The `nonceCaller` last sent (the start nonce before any command).
+    #[must_use]
+    pub fn nonce_caller(&self) -> &[u8] {
+        &self.nonce_caller
+    }
+
+    /// Whether `name` is the Name the session was bound to at start. The TPM compares Names; the caller decides the
+    /// [`AuthTarget`] of each use and can ask here (an NV index's Name changes when it is written, Part 1 19.6.8 NOTE 6).
+    #[must_use]
+    pub fn is_bound_to(&self, name: &Name) -> bool {
+        self.bind.as_ref() == Some(name)
+    }
+
+    /// Mark the session unusable because a command may or may not have reached the TPM (a transport failure). The nonce
+    /// state is then unknown. Not reversible.
+    pub fn abandon(&mut self) {
+        self.state = SessionState::Poisoned;
+        self.pending = None;
+    }
+
+    fn require_ready(&self) -> Result<(), SessionError> {
+        match self.state {
+            SessionState::Ready => Ok(()),
+            SessionState::Awaiting => Err(SessionError::ExchangePending),
+            SessionState::Closed => Err(SessionError::SessionClosed),
+            SessionState::Poisoned => Err(SessionError::Poisoned),
+        }
+    }
+
+    /// Authorize `command`: draw a `nonceCaller` of `nonce_len` octets (zero up to the initial size), compute `cpHash` and
+    /// the HMAC of equation (17), and return the block. The session then awaits [`Self::verify_response`] (or
+    /// [`Self::abandon`]). On error the session is unchanged.
+    ///
+    /// With an Empty Buffer key and [`EmptyKeyHmac::Omit`] the block's `hmac` is empty (19.6.15).
+    ///
+    /// # Errors
+    /// [`SessionError::Poisoned`], [`SessionError::SessionClosed`], [`SessionError::ExchangePending`],
+    /// [`SessionError::Unsupported`] for `decrypt`, `encrypt` or audit attributes, [`SessionError::NotBound`],
+    /// [`SessionError::NonceTooLong`], [`SessionError::TooManyNames`], [`SessionError::Crypto`].
+    pub fn authorize<C: Crypto + ?Sized>(
+        &mut self,
+        crypto: &mut C,
+        command: &CommandParts<'_>,
+        usage: &Use<'_>,
+        nonce_len: usize,
+    ) -> Result<IssuedAuthorization, SessionError> {
+        self.require_ready()?;
+        usage.attributes.check_supported()?;
+        if usage.target == AuthTarget::BoundEntity && self.bind.is_none() {
+            return Err(SessionError::NotBound);
+        }
+        if nonce_len > self.nonce_size {
+            return Err(SessionError::NonceTooLong {
+                len: nonce_len,
+                max: self.nonce_size,
+            });
+        }
+        let cp = cp_hash(
+            crypto,
+            self.alg,
+            command.code,
+            command.names,
+            command.parameters,
+        )?;
+        let key = self.hmac_key(usage);
+        let mut nonce = alloc::vec![0u8; nonce_len];
+        crypto.random(&mut nonce)?;
+        let attrs = [usage.attributes.raw()];
+        let hmac_omitted = key.is_empty() && self.knobs.empty_key_hmac == EmptyKeyHmac::Omit;
+        let hmac = if hmac_omitted {
+            Vec::new()
+        } else {
+            hmac_of(
+                crypto,
+                self.alg,
+                key.expose(),
+                &[cp.as_bytes(), &nonce, &self.nonce_tpm, &attrs],
+            )?
+            .as_bytes()
+            .to_vec()
+        };
+        self.nonce_caller.clone_from(&nonce);
+        self.state = SessionState::Awaiting;
+        self.pending = Some(Pending {
+            code: command.code,
+            key,
+            sent_attributes: attrs[0],
+            hmac_omitted,
+        });
+        Ok(IssuedAuthorization {
+            session_handle: self.handle.raw(),
+            nonce,
+            attributes: attrs[0],
+            hmac,
+        })
+    }
+
+    /// `sessionKey || authValue` (trailing zeros of the `authValue` removed, 19.6.5 NOTE 2), or `sessionKey` alone for the
+    /// bound entity.
+    fn hmac_key(&self, usage: &Use<'_>) -> SecretBytes {
+        let mut k = self.session_key.expose().to_vec();
+        if usage.target == AuthTarget::OtherEntity {
+            k.extend_from_slice(trimmed(usage.auth_value.expose()));
+        }
+        SecretBytes::new(k)
+    }
+
+    /// Check the response to the command last authorized and roll the nonces. `index` is the position of this session's
+    /// block in the response authorization area (the order of the command's blocks).
+    ///
+    /// Only a success response is checked for an HMAC: an error response is the bare header and carries none (Part 1
+    /// 18.2), so it returns [`SessionError::Tpm`] and poisons the session. Any other failure poisons it too. On success
+    /// the session holds the new `nonceTPM`, and is [`SessionState::Closed`] if the response has `continueSession` CLEAR.
+    ///
+    /// # Errors
+    /// [`SessionError::NoExchangePending`], [`SessionError::Tpm`], [`SessionError::NoAuthorizationArea`],
+    /// [`SessionError::MissingAuthorizationBlock`], [`SessionError::ResponseNonceSize`],
+    /// [`SessionError::ResponseAttributes`], [`SessionError::ResponseHmacUnexpected`],
+    /// [`SessionError::ResponseHmacMismatch`], [`SessionError::Crypto`].
+    pub fn verify_response<C: Crypto + ?Sized>(
+        &mut self,
+        crypto: &C,
+        response: &Response<'_>,
+        index: usize,
+    ) -> Result<(), SessionError> {
+        if self.state != SessionState::Awaiting {
+            return Err(SessionError::NoExchangePending);
+        }
+        let result = self.verify_inner(crypto, response, index);
+        match result {
+            Ok(nonce_tpm) => {
+                let closed = nonce_tpm.1;
+                self.nonce_tpm = nonce_tpm.0;
+                self.pending = None;
+                self.state = if closed {
+                    SessionState::Closed
+                } else {
+                    SessionState::Ready
+                };
+                Ok(())
+            }
+            Err(e) => {
+                self.abandon();
+                Err(e)
+            }
+        }
+    }
+
+    /// Returns the new `nonceTPM` and whether the session is now closed.
+    fn verify_inner<C: Crypto + ?Sized>(
+        &self,
+        crypto: &C,
+        response: &Response<'_>,
+        index: usize,
+    ) -> Result<(Vec<u8>, bool), SessionError> {
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(SessionError::NoExchangePending)?;
+        let ok = match response {
+            Response::Error(e) => {
+                TpmError::check(e.code)?;
+                return Err(SessionError::Poisoned);
+            }
+            Response::Success(s) => s,
+        };
+        if ok.tag != SessionsTag::Sessions {
+            return Err(SessionError::NoAuthorizationArea);
+        }
+        let block = ok
+            .authorizations
+            .get(index)
+            .ok_or(SessionError::MissingAuthorizationBlock { index })?;
+        if block.nonce.len() != self.nonce_size {
+            return Err(SessionError::ResponseNonceSize {
+                expected: self.nonce_size,
+                got: block.nonce.len(),
+            });
+        }
+        let sent = pending.sent_attributes;
+        let got = block.attributes;
+        let continue_ok = sent & attr::CONTINUE_SESSION == 0 || got & attr::CONTINUE_SESSION != 0;
+        if (sent & !attr::CONTINUE_SESSION) != (got & !attr::CONTINUE_SESSION) || !continue_ok {
+            return Err(SessionError::ResponseAttributes { sent, got });
+        }
+        if pending.hmac_omitted {
+            if !block.hmac.is_empty() {
+                return Err(SessionError::ResponseHmacUnexpected);
+            }
+        } else {
+            let rp = rp_hash(
+                crypto,
+                self.alg,
+                ResponseCode(0),
+                pending.code,
+                ok.parameters,
+            )?;
+            let expected = hmac_of(
+                crypto,
+                self.alg,
+                pending.key.expose(),
+                &[rp.as_bytes(), block.nonce, &self.nonce_caller, &[got]],
+            )?;
+            if !constant_time_eq(expected.as_bytes(), block.hmac) {
+                return Err(SessionError::ResponseHmacMismatch);
+            }
+        }
+        Ok((block.nonce.to_vec(), got & attr::CONTINUE_SESSION == 0))
+    }
+}
