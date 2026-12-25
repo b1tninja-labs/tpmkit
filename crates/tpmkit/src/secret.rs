@@ -10,6 +10,8 @@
 //! * `black_box` is a hint, not a contract.
 //! * Nothing here locks memory, so the OS may have paged it out.
 //! * [`Secret::expose`] hands out a reference; anything copied from it is the caller's to wipe.
+//! * [`Secret::new`] takes the array by value, so the caller's own copy is not wiped; and [`SecretBytes::wipe`] zeroes
+//!   `len()` octets, not the capacity, so a `Vec` truncated before [`SecretBytes::new`] keeps its stale tail.
 //!
 //! A hardened wipe needs volatile writes (`unsafe`) or a vetted crate; decision D8 (2026-12-17) keeps this in-tree overwrite.
 

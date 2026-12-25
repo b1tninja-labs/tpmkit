@@ -79,10 +79,24 @@ impl fmt::Display for TransportError {
 impl std::error::Error for TransportError {}
 
 /// An in-memory transport for tests: replays queued replies in order and records every command.
-#[derive(Debug, Default)]
+///
+/// `Debug` prints counts only: commands and replies can carry an authValue in the clear or encrypted parameters.
+///
+/// A queued error is consumed when it is returned, but a reply too long for the caller's buffer stays queued, so a retry
+/// with a larger buffer works here; a real device has already consumed its response by then.
+#[derive(Default)]
 pub struct ScriptedTransport {
     replies: VecDeque<Result<Vec<u8>, TransportError>>,
     sent: Vec<Vec<u8>>,
+}
+
+impl core::fmt::Debug for ScriptedTransport {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ScriptedTransport")
+            .field("queued_replies", &self.replies.len())
+            .field("sent_commands", &self.sent.len())
+            .finish()
+    }
 }
 
 impl ScriptedTransport {

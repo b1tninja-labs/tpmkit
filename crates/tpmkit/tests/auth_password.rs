@@ -373,3 +373,20 @@ fn success_that_does_not_acknowledge_the_password_is_an_error() {
         }))
     ));
 }
+
+#[test]
+fn password_command_debug_does_not_print_parameters() {
+    // The parameter area is where a new authValue or a sensitive-create structure goes.
+    let auth = AuthValue::from_raw(b"hunter2".to_vec());
+    let sessions = [PasswordAuthorization::new(&auth)];
+    let handles = [NV_INDEX];
+    let params = [0x5E, 0xC2, 0xE7, 0x91];
+    let cmd = nv_read_like(&sessions, &handles, &params);
+    for t in [format!("{cmd:?}"), format!("{cmd:#?}")] {
+        assert!(t.contains("parameters_len"), "{t}");
+        assert!(t.contains("redacted"), "{t}");
+        for leak in ["94", "194", "231", "145", "hunter2"] {
+            assert!(!t.contains(leak), "{t}");
+        }
+    }
+}

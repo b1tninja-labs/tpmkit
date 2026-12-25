@@ -14,6 +14,8 @@ use tpmkit::constants::{
     ResponseCode, ResponseModifier, SessionType, StartupType, StructureTag, spec,
 };
 
+mod support;
+
 const CSV: &str = include_str!("data/constants-01.59.csv");
 
 /// (name, value text, table, clause)
@@ -282,7 +284,7 @@ fn kinds(letters: &str) -> AlgKinds {
 #[test]
 fn algorithm_classification_equals_the_table() {
     let classes = rows("TPM_ALG_ID.class");
-    assert_eq!(classes.len(), 36);
+    assert_eq!(classes.len(), 40);
     for (name, text, _) in classes {
         let alg = Alg::ALL
             .iter()
@@ -322,17 +324,129 @@ fn algorithm_classification_equals_the_table() {
 }
 
 #[test]
-fn unsure_classification_cells_are_left_out() {
-    // The four rows whose wrapped Type cell was flagged unsure when read are not decided.
-    for a in [Alg::KEYEDHASH, Alg::OAEP, Alg::ECDAA, Alg::SM2] {
-        assert!(a.name().is_some());
-        assert_eq!(a.class(), None);
-    }
-    assert!(rows("TPM_ALG_ID.class").iter().all(|(n, _, _)| !matches!(
-        *n,
-        "TPM_ALG_KEYEDHASH" | "TPM_ALG_OAEP" | "TPM_ALG_ECDAA" | "TPM_ALG_SM2"
-    )));
+fn the_four_formerly_unsure_classification_cells_are_the_01_59_page_image() {
+    // Independent literals, read from the Rev 01.59 Part 2 Table 9 page images (PDF pages 43 and 44; the text layer
+    // agrees): KEYEDHASH `H O` S; OAEP `A E H` dep RSA S; ECDAA `A X N` dep ECC S; SM2 `A X` dep ECC A (NOTE 1: the type
+    // is listed as signing but other uses are allowed).
+    let k = |a: Alg| a.class().unwrap_or_else(|| panic!("{a:?} has no class"));
+    let c = k(Alg::KEYEDHASH);
+    assert_eq!(c.kinds, AlgKinds(AlgKinds::HASH.0 | AlgKinds::OBJECT.0));
+    assert_eq!((c.dependency, c.status), (None, Some(AlgStatus::Standard)));
+    let c = k(Alg::OAEP);
+    assert_eq!(
+        c.kinds,
+        AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::ENCRYPTION.0 | AlgKinds::HASH.0)
+    );
+    assert_eq!(
+        (c.dependency, c.status),
+        (Some(AlgDependency::Rsa), Some(AlgStatus::Standard))
+    );
+    let c = k(Alg::ECDAA);
+    assert_eq!(
+        c.kinds,
+        AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0 | AlgKinds::ANONYMOUS_SIGNING.0)
+    );
+    assert_eq!(
+        (c.dependency, c.status),
+        (Some(AlgDependency::Ecc), Some(AlgStatus::Standard))
+    );
+    let c = k(Alg::SM2);
+    assert_eq!(
+        c.kinds,
+        AlgKinds(AlgKinds::ASYMMETRIC.0 | AlgKinds::SIGNING.0)
+    );
+    assert_eq!(
+        (c.dependency, c.status),
+        (Some(AlgDependency::Ecc), Some(AlgStatus::Assigned))
+    );
     assert_eq!(Alg(0x7777).class(), None);
+}
+
+// ---- tripwire: the CSV is not checked against the PDF by any test here -----------------------------------------------
+//
+// Every table test above compares `constants.rs` with the CSV, and `constants.rs` is generated from the CSV, so a value
+// changed in the CSV and regenerated would pass them all. Two guards that do not read the CSV alone:
+//
+// 1. a SHA-256 of the whole CSV (line endings normalised to LF), pinned as a literal and computed with the in-tree test
+//    backend: any edit to the CSV fails it, and the failure message says what to do;
+// 2. literals typed from the Rev 01.59 Part 2 text (Tables 9, 12, 16, 19), independent of the CSV, which check the
+//    crate's name/value pairs directly.
+//
+// To change the CSV on purpose: re-verify every changed row against the Rev 01.59 Part 2 PDF (and Errata 1.8 for Table
+// 6), regenerate with `python tools/gen_constants.py`, then update the pinned digest below in the same commit.
+
+const CSV_SHA256: &str = "b7ffe4ab51a838c8f597e2d6c3b0a57a7d9c8bd6ff2db371c2f62a84c9162257";
+
+#[test]
+fn csv_digest_is_pinned_so_an_edit_needs_a_deliberate_pdf_recheck() {
+    use tpmkit::crypto::Crypto;
+    let normalised = CSV.replace("\r\n", "\n");
+    let mut out = [0u8; 32];
+    support::TestCrypto::new()
+        .hash(Alg::SHA256, &[normalised.as_bytes()], &mut out)
+        .unwrap();
+    let got = out.iter().fold(String::new(), |mut acc, b| {
+        use std::fmt::Write;
+        write!(acc, "{b:02x}").unwrap();
+        acc
+    });
+    assert_eq!(
+        got, CSV_SHA256,
+        "constants-01.59.csv changed: re-verify the changed rows against the Rev 01.59 Part 2 PDF, then update CSV_SHA256"
+    );
+}
+
+#[test]
+fn identifiers_command_and_response_codes_match_independent_literals() {
+    // Typed from the Part 2 text (Rev 01.59), not read from the CSV.
+    for (v, n) in [
+        (0x0001u16, "TPM_ALG_RSA"),
+        (0x0004, "TPM_ALG_SHA"),
+        (0x0005, "TPM_ALG_HMAC"),
+        (0x0006, "TPM_ALG_AES"),
+        (0x0008, "TPM_ALG_KEYEDHASH"),
+        (0x000A, "TPM_ALG_XOR"),
+        (0x000B, "TPM_ALG_SHA256"),
+        (0x000C, "TPM_ALG_SHA384"),
+        (0x000D, "TPM_ALG_SHA512"),
+        (0x0010, "TPM_ALG_NULL"),
+        (0x0014, "TPM_ALG_RSASSA"),
+        (0x0017, "TPM_ALG_OAEP"),
+        (0x0018, "TPM_ALG_ECDSA"),
+        (0x001A, "TPM_ALG_ECDAA"),
+        (0x001B, "TPM_ALG_SM2"),
+        (0x0023, "TPM_ALG_ECC"),
+        (0x0043, "TPM_ALG_CFB"),
+    ] {
+        assert_eq!(Alg(v).name(), Some(n), "{v:#06x}");
+    }
+    for (v, n) in [
+        (0x0000_0144u32, "TPM_CC_Startup"),
+        (0x0000_014E, "TPM_CC_NV_Read"),
+        (0x0000_0153, "TPM_CC_Create"),
+        (0x0000_0176, "TPM_CC_StartAuthSession"),
+        (0x0000_017A, "TPM_CC_GetCapability"),
+        (0x0000_017E, "TPM_CC_PCR_Read"),
+    ] {
+        assert_eq!(CommandCode(v).name(), Some(n), "{v:#010x}");
+    }
+    for (v, n) in [
+        (0x000u32, "TPM_RC_SUCCESS"),
+        (0x100, "TPM_RC_INITIALIZE"),
+        (0x08E, "TPM_RC_AUTH_FAIL"),   // RC_FMT1 + 0x00E
+        (0x09D, "TPM_RC_POLICY_FAIL"), // RC_FMT1 + 0x01D
+        (0x0A2, "TPM_RC_BAD_AUTH"),    // RC_FMT1 + 0x022
+        (0x921, "TPM_RC_LOCKOUT"),     // RC_WARN + 0x021
+        (0x922, "TPM_RC_RETRY"),       // RC_WARN + 0x022
+    ] {
+        assert_eq!(ResponseCode(v).name(), Some(n), "{v:#05x}");
+    }
+    assert_eq!(StructureTag::NO_SESSIONS.0, 0x8001);
+    assert_eq!(StructureTag::SESSIONS.0, 0x8002);
+    assert_eq!(PermanentHandle::OWNER.0, 0x4000_0001);
+    assert_eq!(PermanentHandle::NULL.0, 0x4000_0007);
+    assert_eq!(PermanentHandle::RS_PW.0, 0x4000_0009);
+    assert_eq!(spec::GENERATED_VALUE, 0xFF54_4347);
 }
 
 // Response codes. Vectors are constructed from the bit layout (Part 2 6.6.2 Tables 13 to 15, as recorded in

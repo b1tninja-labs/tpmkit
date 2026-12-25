@@ -72,7 +72,7 @@ pub enum CryptoError {
     /// masks the high bits of the first octet while Errata 1.16 moves that to the caller; no session use asks for it, so it is
     /// refused rather than chosen (`read-crypto-primitives.md` section 2, "Non-multiple-of-8 bits").
     UnsupportedBitCount(u32),
-    /// A CFB key size in bits that is zero, not a multiple of 8, or above 256.
+    /// A CFB key size in bits that is not 128, 192 or 256 (the AES key sizes).
     UnsupportedKeyBits(u16),
     /// A CFB segment size other than [`CFB_SEGMENT_FULL_BLOCK`]. Unresolved (`read-crypto-primitives.md` section 11, item 1).
     UnsupportedCfbSegment(u16),
@@ -173,6 +173,13 @@ impl<const N: usize> Drop for Scratch<N> {
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         core::hint::black_box(&self.0);
     }
+}
+
+/// Overwrite `bytes` with zeros in a way the optimizer is told to keep (best effort, as [`crate::secret`]).
+fn wipe_slice(bytes: &mut [u8]) {
+    bytes.fill(0);
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    core::hint::black_box(&*bytes);
 }
 
 /// The octets of `label` that enter a KDF after the label itself: nothing when it already ends in `00`, one `00` otherwise.
@@ -289,10 +296,15 @@ pub fn kdfa<C: Crypto + ?Sized>(
         return Err(CryptoError::BufferSize);
     }
     let mut at = 0usize;
-    kdfa_stream(c, hash, key, label, context_u, context_v, bits, |chunk| {
+    let r = kdfa_stream(c, hash, key, label, context_u, context_v, bits, |chunk| {
         out[at..at + chunk.len()].copy_from_slice(chunk);
         at += chunk.len();
-    })
+    });
+    if r.is_err() {
+        // Do not leave the leading blocks of key material behind in the caller's buffer.
+        wipe_slice(out);
+    }
+    r
 }
 
 /// [`kdfa`] returning the output as a [`SecretBytes`] of `bits / 8` octets.
@@ -409,7 +421,8 @@ impl fmt::Debug for SessionKdf<'_> {
 ///
 /// Source: Part 1 11.4.7.3 and 21.2 (`read-crypto-primitives.md` section 5.1). Only the data portion of the first parameter
 /// is passed in; the size field stays outside and unchanged. The KDFa runs once for the whole length (the reference code's
-/// chunking produces the same bytes), streamed so no mask buffer is allocated.
+/// chunking produces the same bytes) into a wiped-on-drop mask, and `data` is touched only after the whole mask exists, so
+/// on `Err` it is exactly as the caller passed it (a caller that ignores the error and retries cannot XOR twice).
 ///
 /// Unresolved: which hash ([`SessionKdf::hash`]).
 ///
@@ -425,8 +438,7 @@ pub fn xor_obfuscate<C: Crypto + ?Sized>(
         .checked_mul(8)
         .and_then(|b| u32::try_from(b).ok())
         .ok_or(CryptoError::RequestTooLarge)?;
-    let mut at = 0usize;
-    kdfa_stream(
+    let mask = kdfa_secret(
         c,
         s.hash,
         s.session_value,
@@ -434,13 +446,11 @@ pub fn xor_obfuscate<C: Crypto + ?Sized>(
         s.nonce_newer,
         s.nonce_older,
         bits,
-        |mask| {
-            for (d, m) in data[at..at + mask.len()].iter_mut().zip(mask) {
-                *d ^= m;
-            }
-            at += mask.len();
-        },
-    )
+    )?;
+    for (d, m) in data.iter_mut().zip(mask.expose()) {
+        *d ^= m;
+    }
+    Ok(())
 }
 
 /// Derive the AES key and IV: `(key || IV) = KDFa(hash, sessionValue, "CFB", nonceNewer, nonceOlder, keyBits + 128)`, the key
@@ -454,7 +464,9 @@ fn cfb_key_iv<C: Crypto + ?Sized>(
     if segment_bits != CFB_SEGMENT_FULL_BLOCK {
         return Err(CryptoError::UnsupportedCfbSegment(segment_bits));
     }
-    if key_bits == 0 || key_bits % 8 != 0 || usize::from(key_bits) > MAX_AES_KEY_SIZE * 8 {
+    // Checked before any derivation and whatever the data length, so the same parameters succeed or fail the same way for
+    // an empty first parameter as for a full one.
+    if !matches!(key_bits, 128 | 192 | 256) {
         return Err(CryptoError::UnsupportedKeyBits(key_bits));
     }
     let key_len = usize::from(key_bits) / 8;
@@ -546,7 +558,8 @@ pub fn cfb128_decrypt<C: Crypto + ?Sized>(
 /// * Whether a TPM rejects a KDFa output with an all-zero upper key half (Part 1 11.4.10.4) is `[unverified]` and not implemented.
 ///
 /// # Errors
-/// [`CryptoError::UnsupportedCfbSegment`], [`CryptoError::UnsupportedKeyBits`], or the backend's error.
+/// [`CryptoError::UnsupportedCfbSegment`], [`CryptoError::UnsupportedKeyBits`] (checked first, whatever `data.len()`), or the
+/// backend's error; after a backend error in the middle of `data`, the contents of `data` are unspecified.
 pub fn cfb_encrypt<C: Crypto + ?Sized>(
     c: &C,
     s: &SessionKdf<'_>,

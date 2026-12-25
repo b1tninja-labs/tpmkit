@@ -617,7 +617,7 @@ fn cfb_refuses_what_it_does_not_decide() {
             Err(CryptoError::UnsupportedCfbSegment(seg))
         );
     }
-    for bits in [0u16, 7, 100, 264, 512] {
+    for bits in [0u16, 7, 8, 40, 100, 127, 129, 264, 512] {
         assert_eq!(
             cfb_encrypt(
                 &c,
@@ -673,4 +673,131 @@ fn labels_carry_their_terminating_nul() {
     assert_eq!(LABEL_CFB, [0x43, 0x46, 0x42, 0x00]);
     assert_eq!(LABEL_SECRET.len(), 7);
     assert_eq!(LABEL_SECRET.last(), Some(&0));
+}
+
+#[test]
+fn cfb_key_size_is_validated_whatever_the_data_length() {
+    let (k, u, v) = (key20(), ctx_u(), ctx_v());
+    let c = TestCrypto::new();
+    for bits in [8u16, 40, 120, 136, 160, 255] {
+        for len in [0usize, 1, 16] {
+            let mut d = vec![0u8; len];
+            assert_eq!(
+                cfb_encrypt(
+                    &c,
+                    &session(&k, &u, &v),
+                    bits,
+                    CFB_SEGMENT_FULL_BLOCK,
+                    &mut d
+                ),
+                Err(CryptoError::UnsupportedKeyBits(bits)),
+                "{bits} bits, {len} octets"
+            );
+            assert_eq!(
+                cfb_decrypt(
+                    &c,
+                    &session(&k, &u, &v),
+                    bits,
+                    CFB_SEGMENT_FULL_BLOCK,
+                    &mut d
+                ),
+                Err(CryptoError::UnsupportedKeyBits(bits))
+            );
+        }
+    }
+    for bits in [128u16, 192, 256] {
+        assert_eq!(
+            cfb_encrypt(
+                &c,
+                &session(&k, &u, &v),
+                bits,
+                CFB_SEGMENT_FULL_BLOCK,
+                &mut []
+            ),
+            Ok(())
+        );
+    }
+}
+
+/// A backend whose HMAC fails from the `fail_at`-th call on (1-based), to exercise a failure in the middle of a KDF.
+struct FailingHmac {
+    inner: TestCrypto,
+    calls: std::cell::Cell<usize>,
+    fail_at: usize,
+}
+
+impl Crypto for FailingHmac {
+    fn digest_size(&self, alg: Alg) -> Result<usize, CryptoError> {
+        self.inner.digest_size(alg)
+    }
+    fn hash(&self, alg: Alg, parts: &[&[u8]], out: &mut [u8]) -> Result<(), CryptoError> {
+        self.inner.hash(alg, parts, out)
+    }
+    fn hmac(
+        &self,
+        alg: Alg,
+        key: &[u8],
+        parts: &[&[u8]],
+        out: &mut [u8],
+    ) -> Result<(), CryptoError> {
+        self.calls.set(self.calls.get() + 1);
+        if self.calls.get() >= self.fail_at {
+            return Err(CryptoError::Backend);
+        }
+        self.inner.hmac(alg, key, parts, out)
+    }
+    fn aes_encrypt_block(&self, key: &[u8], block: &mut [u8; 16]) -> Result<(), CryptoError> {
+        self.inner.aes_encrypt_block(key, block)
+    }
+    fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
+        self.inner.random(out)
+    }
+}
+
+fn failing(fail_at: usize) -> FailingHmac {
+    FailingHmac {
+        inner: TestCrypto::new(),
+        calls: std::cell::Cell::new(0),
+        fail_at,
+    }
+}
+
+#[test]
+fn failure_in_the_middle_of_kdfa_leaves_no_key_material_in_the_output() {
+    let k = key20();
+    // 64 octets = two SHA-256 blocks; the second HMAC fails after the first block was already written.
+    let mut out = [0xEEu8; 64];
+    assert_eq!(
+        kdfa(
+            &failing(2),
+            Alg::SHA256,
+            &k,
+            LABEL_ATH,
+            &[],
+            &[],
+            512,
+            &mut out
+        ),
+        Err(CryptoError::Backend)
+    );
+    assert_eq!(out, [0u8; 64]);
+    assert!(kdfa_secret(&failing(2), Alg::SHA256, &k, LABEL_ATH, &[], &[], 512).is_err());
+}
+
+#[test]
+fn failure_in_the_middle_of_xor_obfuscation_leaves_the_data_untouched() {
+    let (k, u, v) = (key20(), ctx_u(), ctx_v());
+    let plain: Vec<u8> = (0..64u8).collect();
+    let mut data = plain.clone();
+    assert_eq!(
+        xor_obfuscate(&failing(2), &session(&k, &u, &v), &mut data),
+        Err(CryptoError::Backend)
+    );
+    assert_eq!(data, plain, "no half-obfuscated data on error");
+    // And the same call still round-trips on a working backend.
+    let c = TestCrypto::new();
+    xor_obfuscate(&c, &session(&k, &u, &v), &mut data).unwrap();
+    assert_ne!(data, plain);
+    xor_obfuscate(&c, &session(&k, &u, &v), &mut data).unwrap();
+    assert_eq!(data, plain);
 }

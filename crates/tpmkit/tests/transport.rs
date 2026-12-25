@@ -57,3 +57,22 @@ fn mutable_reference_is_a_transport() {
     assert_eq!(run(&mut r, b"z", &mut buf), Ok(1));
     assert_eq!(t.sent().len(), 1);
 }
+
+#[test]
+fn debug_prints_counts_not_commands_or_replies() {
+    let mut t = ScriptedTransport::new();
+    t.push_reply(vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    let mut buf = [0u8; 8];
+    run(&mut t, &[0xCA, 0xFE, 0xBA, 0xBE, 0x99], &mut buf).unwrap();
+    t.push_reply(vec![0x77, 0x66]);
+    let s = format!("{t:?}");
+    for leak in [
+        "222", "173", "190", "239", "202", "254", "186", "153", "119", "102",
+    ] {
+        assert!(!s.contains(leak), "{s}");
+    }
+    assert_eq!(
+        s,
+        "ScriptedTransport { queued_replies: 1, sent_commands: 1 }"
+    );
+}
