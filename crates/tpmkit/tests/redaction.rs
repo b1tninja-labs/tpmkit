@@ -623,6 +623,95 @@ fn a_new_hierarchy_auth_value_is_never_shown() {
     error_is_clean(&HierarchyCommand::change_auth(target, &new, &small).unwrap_err());
 }
 
+#[test]
+fn encrypt_messages_base_names_and_shared_points_are_never_shown() {
+    let limits = tpmkit::operate::OperateLimits {
+        command: CommandLimits::unbounded(),
+        structs: StructLimits::unbounded(),
+        data: Limit::at_most(66),
+    };
+    let key = tpmkit::operate::KeyHandle::Persistent(PersistentHandle::new(0x8100_0001).unwrap());
+    let secret = SecretBytes::new(CANARY.to_vec());
+
+    let rsa = Public {
+        name_alg: Alg::SHA256,
+        attributes: ObjectAttributes(0x0002_0000),
+        auth_policy: Vec::new(),
+        body: PublicBody::Rsa {
+            parameters: tpmkit::structs::RsaParms {
+                symmetric: SymDefObject::Null,
+                scheme: tpmkit::structs::RsaScheme::Null,
+                key_bits: 1024,
+                exponent: 0,
+            },
+            unique: vec![0xAB; 128],
+        },
+    };
+    let encrypt = tpmkit::asym_extra::RsaEncryptRequest {
+        key,
+        public: &rsa,
+        message: &secret,
+        scheme: tpmkit::structs::RsaScheme::Null,
+        label: &[],
+    };
+    debug_is_clean(&encrypt);
+    debug_is_clean(&encrypt.parameters(&limits).unwrap());
+    error_is_clean(&encrypt.build(&mut [0u8; 20], &[], &limits).unwrap_err());
+    let mut small = limits;
+    small.structs.rsa_key = Limit::at_most(4);
+    error_is_clean(&encrypt.parameters(&small).unwrap_err());
+
+    let ecc = Public {
+        name_alg: Alg::SHA256,
+        attributes: ObjectAttributes(0x0004_0000),
+        auth_policy: Vec::new(),
+        body: PublicBody::Ecc {
+            parameters: EccParms {
+                symmetric: SymDefObject::Null,
+                scheme: EccScheme::Ecdaa {
+                    hash: Alg::SHA256,
+                    count: 0,
+                },
+                curve: EccCurve::NIST_P256,
+                kdf: KdfScheme::Null,
+            },
+            unique: EccPoint::default(),
+        },
+    };
+    let p1 = EccPoint::default();
+    let commit = tpmkit::asym_extra::CommitRequest {
+        key,
+        public: &ecc,
+        p1: &p1,
+        s2: &secret,
+        y2: &[1],
+    };
+    debug_is_clean(&commit);
+    debug_is_clean(&commit.parameters(&limits).unwrap());
+    error_is_clean(&commit.build(&mut [0u8; 20], &[], &limits).unwrap_err());
+    let mut small = limits;
+    small.structs.sensitive_data = Limit::at_most(4);
+    error_is_clean(&commit.parameters(&small).unwrap_err());
+
+    let mut sized = 32u16.to_be_bytes().to_vec();
+    sized.extend_from_slice(CANARY);
+    let mut point = 68u16.to_be_bytes().to_vec();
+    point.extend_from_slice(&sized);
+    point.extend_from_slice(&sized);
+    let mut two = point.clone();
+    two.extend_from_slice(&point);
+
+    let agreed = tpmkit::asym_extra::EcdhKeyGenRequest::parse_parameters(&two, &limits).unwrap();
+    assert_eq!(agreed.z.x.expose(), CANARY);
+    debug_is_clean(&agreed.z);
+    let phase = tpmkit::asym_extra::ZGen2PhaseRequest::parse_parameters(&two, &limits).unwrap();
+    assert_eq!(phase.z2.y.expose(), CANARY);
+    debug_is_clean(&phase);
+    error_is_clean(
+        &tpmkit::asym_extra::ZGen2PhaseRequest::parse_parameters(&two[..100], &limits).unwrap_err(),
+    );
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -658,6 +747,9 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("NvPublic", "auth_policy"),  // the public area of an NV Index
     ("NvReadPublicResponse", "public_area"), // the same, as received
     ("PcrDigest", "digest"),      // a measurement to extend or one the TPM computed
+    ("RsaEncryptRequest", "label"), // the OAEP label, a public parameter; the message is in SecretBytes
+    ("EccCurveDetail", "p, a, b, g_x, g_y, n, h"), // the registry numbers of a curve
+    ("CommitRequest", "y2"),        // the y-coordinate of a base point; s2 is in SecretBytes
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
@@ -687,6 +779,8 @@ const SECRET_HOLDERS: &[&str] = &[
     "PcrCommand",
     "SavedContext",
     "HierarchyCommand",
+    "RsaEncryptRequest",
+    "CommitRequest",
 ];
 
 struct Item {
