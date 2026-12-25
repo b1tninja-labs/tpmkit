@@ -16,6 +16,7 @@ pub mod crypto;
 pub mod framing;
 pub mod handles;
 pub mod marshal;
+pub mod object;
 pub mod operate;
 pub mod policy;
 pub mod secret;
