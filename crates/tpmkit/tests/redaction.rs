@@ -10,19 +10,24 @@ use tpmkit::auth::{
     write_authorization_area,
 };
 use tpmkit::commands::CommandLimits;
+use tpmkit::constants::EccCurve;
 use tpmkit::constants::{Alg, CommandCode, SessionType};
 use tpmkit::crypto::{Crypto, CryptoError, LABEL_ATH, SessionKdf, cfb_encrypt};
 use tpmkit::framing::{parse_command, parse_response};
 use tpmkit::handles::{Handle, Name, PolicySessionHandle};
 use tpmkit::marshal::{Limit, Reader, Writer};
+use tpmkit::object::{Creation, Hierarchy, ObjectCommand, ObjectLimits};
 use tpmkit::operate::{EcdhRequest, OperateLimits, RsaDecryptRequest};
 use tpmkit::policy::build_policy_password;
 use tpmkit::secret::{Secret, SecretBytes};
 use tpmkit::session::{
     AuthTarget, AuthTrim, Bind, CommandParts, EmptyKeyHmac, Salt, SessionAttributes, SessionError,
-    SessionKnobs, SessionStart, StartParameters, Use,
+    SessionKnobs, SessionRole, SessionStart, StartParameters, Use,
 };
-use tpmkit::structs::{SensitiveCreate, StructLimits};
+use tpmkit::structs::{
+    EccParms, EccPoint, EccScheme, KdfScheme, ObjectAttributes, Public, PublicBody,
+    SensitiveCreate, StructLimits, SymDefObject,
+};
 use tpmkit::transport::ScriptedTransport;
 
 #[test]
@@ -404,6 +409,44 @@ fn decrypt_and_agree_outputs_are_never_shown() {
     debug_is_clean(&shared);
 }
 
+#[test]
+fn object_commands_and_session_roles_are_never_shown() {
+    let sensitive = SensitiveCreate {
+        user_auth: SecretBytes::new(CANARY.to_vec()),
+        data: SecretBytes::new(CANARY.to_vec()),
+    };
+    let template = Public {
+        name_alg: Alg::SHA256,
+        attributes: ObjectAttributes(0x0004_0072),
+        auth_policy: Vec::new(),
+        body: PublicBody::Ecc {
+            parameters: EccParms {
+                symmetric: SymDefObject::Null,
+                scheme: EccScheme::Ecdsa { hash: Alg::SHA256 },
+                curve: EccCurve::NIST_P256,
+                kdf: KdfScheme::Null,
+            },
+            unique: EccPoint::default(),
+        },
+    };
+    let creation = Creation {
+        sensitive: &sensitive,
+        template: &template,
+        outside_info: &[],
+        creation_pcr: &[],
+    };
+    let command =
+        ObjectCommand::create_primary(Hierarchy::Owner, &creation, &ObjectLimits::unbounded())
+            .unwrap();
+    debug_is_clean(&command);
+
+    let auth = canary_auth();
+    debug_is_clean(&SessionRole::Authorization {
+        auth_value: &auth,
+        target: AuthTarget::BoundEntity,
+    });
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -430,27 +473,30 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("VerifiedTicket", "digest"), // a ticket the TPM hands out in a response
     ("VerifyRequest", "digest"), // the digest whose signature is checked
     ("RsaDecryptRequest", "cipher_text, label"), // ciphertext and the OAEP label, both sent as parameters
-    ("Creation", "outside_info"),                   // the caller's public data, returned in creationData
-    ("CreationEvidence", "data_raw, hash"),         // creationData and its digest
-    ("CreatePrimaryResponse", "public_area"),       // a public area
-    ("ReadPublicResponse", "public_area"),          // a public area
-    ("PublicKeyComponents", "modulus, x, y"),       // a public key
+    ("Creation", "outside_info"), // the caller's public data, returned in creationData
+    ("CreationEvidence", "data_raw, hash"), // creationData and its digest
+    ("CreatePrimaryResponse", "public_area"), // a public area
+    ("ReadPublicResponse", "public_area"), // a public area
+    ("PublicKeyComponents", "modulus, x, y"), // a public key
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
 const SECRET_HOLDERS: &[&str] = &[
     "Secret",
+    "ResponseDecryption", // private, derives no Debug
     "SecretBytes",
     "AuthValue",
     "PasswordAuthorization",
     "Plaintext",
     "SharedPoint",
     "SensitiveCreate",
+    "SessionRole",
     "Bind",
     "SessionStart",
     "Use",
     "Pending",
     "HmacSession",
+    "ObjectCommand",
 ];
 
 struct Item {
