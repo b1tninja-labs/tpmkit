@@ -33,17 +33,37 @@
 //!
 //! # What is built, and what is not
 //!
-//! Built: an HMAC session (unbound, bound, salted, salted and bound) that authorizes commands and checks responses.
-//! The salt comes from the caller as a pair, the recovered `salt` and the `encryptedSalt` octets for the wire; producing
-//! that pair (RSA-OAEP, ECDH and KDFe) is **not** in this slice. Not built, each a typed [`Unsupported`]: policy and
-//! trial sessions, the `decrypt` and `encrypt` session attributes (parameter encryption is a later row, and so the
-//! `nonceTPMdecrypt` and `nonceTPMencrypt` terms are never needed), the audit attributes, and any `symmetric`
-//! other than `TPM_ALG_NULL`.
+//! Built: an HMAC session (unbound, bound, salted, salted and bound) that authorizes commands and checks responses, and
+//! parameter encryption through such sessions (below). The salt comes from the caller as a pair, the recovered `salt` and
+//! the `encryptedSalt` octets for the wire; producing that pair (RSA-OAEP, ECDH and KDFe) is **not** in this slice. Not
+//! built, each a typed [`Unsupported`]: policy and trial sessions and the audit attributes.
+//!
+//! # Parameter encryption (Part 1 21.1 to 21.3, 19.6.3.4, 19.6.5; Part 2 Tables 32, 137, 138, 140)
+//!
+//! [`authorize_command`] takes one to three sessions, each with its [`SessionRole`], and [`ExpectedResponse::verify`]
+//! takes the answer. The order, for a command: encrypt the data of the first parameter with the `decrypt` session, then
+//! compute `cpHash` over the ciphertext, then each session's HMAC. For a response: check every HMAC over the `rpHash` of
+//! the parameters as received, then decrypt with the `encrypt` session.
+//!
+//! - Only the data of the first parameter changes; its 2-octet size field does not. This layer does not know command
+//!   layouts: setting `decrypt` or `encrypt` says that the first parameter of the command or of the response is a
+//!   `TPM2B_`.
+//! - `sessionValue` is `sessionKey || authValue` when the session also authorizes an entity of this command, bound or
+//!   not (21.1: the binding is ignored), else `sessionKey`. An unbound, unsalted [`SessionRole::Additional`] session
+//!   therefore encrypts under an empty key, which protects nothing.
+//! - `nonceNewer`, `nonceOlder` are `nonceCaller`, `nonceTPM` for a command and the new `nonceTPM`, the command's
+//!   `nonceCaller` for a response.
+//! - The first authorization session's command HMAC also takes `nonceTPM` of the `decrypt` session, then of the
+//!   `encrypt` session, each only if it is another session than the first, and once if one session is both (19.6.5
+//!   NOTE 3 to NOTE 7). Response HMACs never take them.
+//! - A caller that uses one session to decrypt a response and then to encrypt the next command should send a non-empty
+//!   `nonceCaller` in that next command, or both derive the same key (19.6.3.3 NOTE 2). This is not enforced.
+//! - Password authorizations in the same command are not taken: every block is an HMAC session.
 //!
 //! # Knobs, no default
 //!
-//! [`SessionKnobs`] holds the points the sources leave open or optional. A caller states each; the crate has no
-//! `Default`. Whether the TPM agrees is for a real TPM to show.
+//! [`SessionKnobs`] and [`ParameterKnobs`] hold the points the sources leave open or optional. A caller states each; the
+//! crate has no `Default`. Whether the TPM agrees is for a real TPM to show.
 //!
 //! - [`AuthTrim`] for the `authValue_bind` inside the session-key KDF. The text strips trailing zeros "in an authorization
 //!   computation" (19.6.5 NOTE 2) but equation (18) does not say it for the KDF (`docs/design/tpm-keys.md` Q4). The
@@ -53,6 +73,10 @@
 //! - **Which authValue keys a command** is not a knob but an input: each use says whether it authorizes the entity the
 //!   session is bound to ([`AuthTarget`]); [`HmacSession::is_bound_to`] compares Names for the caller. The same decision
 //!   keys the response check (19.6.8: the TPM does not use the bound authValue in the response either).
+//! - [`AuthTrim`] again, as [`ParameterKnobs::session_value_auth`]: 21.1 writes `sessionKey || authValue` and 19.6.5
+//!   NOTE 2 speaks of authorization computations.
+//! - [`XorHash`]: 21.2 names the session's hash, while the XOR `TPMT_SYM_DEF` also carries a hash (Table 137).
+//! - [`ParameterKnobs::cfb_segment_bits`]: see [`crate::crypto::cfb_encrypt`].
 //!
 //! # Failure and the nonce roll
 //!
@@ -77,7 +101,10 @@ use core::fmt;
 use crate::auth::AuthValue;
 use crate::commands::{CommandLimits, TpmError};
 use crate::constants::{Alg, CommandCode, PermanentHandle, ResponseCode, SessionType};
-use crate::crypto::{Crypto, CryptoError, LABEL_ATH, MAX_DIGEST_SIZE, kdfa_secret};
+use crate::crypto::{
+    Crypto, CryptoError, LABEL_ATH, MAX_DIGEST_SIZE, SessionKdf, cfb_decrypt, cfb_encrypt,
+    kdfa_secret, xor_obfuscate,
+};
 use crate::framing::{
     AuthorizationCommand, FramingError, Response, SessionsTag, build_command, parse_response,
 };
@@ -90,6 +117,12 @@ pub const MIN_START_NONCE: usize = 16;
 
 /// The most Names `cpHash` takes (Part 1 18.7, equation (15): `Name1` to `Name3`).
 pub const MAX_CPHASH_NAMES: usize = 3;
+
+/// The most session blocks a command takes (Part 1 18.6).
+pub const MAX_SESSIONS: usize = 3;
+
+/// The most of them that authorize an entity (Part 1 18.6).
+pub const MAX_AUTHORIZATIONS: usize = 2;
 
 /// `TPMA_SESSION` bits (Part 2 Table 32).
 mod attr {
@@ -110,7 +143,8 @@ mod attr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unsupported {
-    /// The `decrypt` or `encrypt` attribute: parameter encryption is a later row.
+    /// The `decrypt` or `encrypt` attribute given to [`HmacSession::authorize`], which cannot change the parameters;
+    /// [`authorize_command`] does parameter encryption.
     ParameterEncryption,
     /// An audit attribute (`audit`, `auditExclusive`, `auditReset`).
     Audit,
@@ -194,6 +228,39 @@ pub enum SessionError {
     ResponseHmacUnexpected,
     /// The response HMAC does not match.
     ResponseHmacMismatch,
+    /// A `symmetric` definition that is not built or not allowed: an XOR hash of `TPM_ALG_NULL`.
+    SymmetricDefinition,
+    /// [`authorize_command`] was given no session, more than [`MAX_SESSIONS`], or more than [`MAX_AUTHORIZATIONS`]
+    /// authorizations.
+    SessionCount {
+        /// How many sessions were given.
+        count: usize,
+    },
+    /// The sessions are not ones a command may carry: an authorization after an additional session, an additional
+    /// session with neither `decrypt` nor `encrypt`, one session handle twice, or a second `decrypt` or `encrypt`.
+    SessionArrangement {
+        /// The index of the first session that does not fit.
+        index: usize,
+    },
+    /// `decrypt` or `encrypt` on a session started with a `TPM_ALG_NULL` `symmetric` (Part 1 21.1).
+    NoSymmetric {
+        /// The index of the session.
+        index: usize,
+    },
+    /// The parameter area does not start with a whole `TPM2B_`.
+    ParameterNotSized {
+        /// The length of the parameter area.
+        len: usize,
+    },
+    /// The session is in an exchange begun by [`authorize_command`]; [`ExpectedResponse::verify`] finishes it.
+    ProtectedExchange,
+    /// The sessions given to [`ExpectedResponse::verify`] are not the ones of its command, in order and still awaiting.
+    ExchangeMismatch,
+    /// The response has more authorization blocks than the command (Part 1 18.6).
+    ExtraAuthorizationBlocks {
+        /// How many the response has.
+        count: usize,
+    },
 }
 
 impl From<CryptoError> for SessionError {
@@ -265,6 +332,28 @@ impl fmt::Display for SessionError {
                 f.write_str("the response carries an hmac to a command that sent none")
             }
             Self::ResponseHmacMismatch => f.write_str("the response hmac does not verify"),
+            Self::SymmetricDefinition => f.write_str("the symmetric definition is not allowed"),
+            Self::SessionCount { count } => write!(f, "{count} sessions do not fit one command"),
+            Self::SessionArrangement { index } => {
+                write!(f, "session {index} is not allowed where or as it is")
+            }
+            Self::NoSymmetric { index } => {
+                write!(f, "session {index} has no symmetric algorithm")
+            }
+            Self::ParameterNotSized { len } => write!(
+                f,
+                "a parameter area of {len} octets does not start with a sized buffer"
+            ),
+            Self::ProtectedExchange => {
+                f.write_str("the exchange is finished through its ExpectedResponse")
+            }
+            Self::ExchangeMismatch => f.write_str("these are not the sessions of that command"),
+            Self::ExtraAuthorizationBlocks { count } => {
+                write!(
+                    f,
+                    "the response has {count} authorization blocks, more than sent"
+                )
+            }
         }
     }
 }
@@ -428,8 +517,66 @@ pub struct SessionKnobs {
     pub empty_key_hmac: EmptyKeyHmac,
 }
 
-/// The `TPMA_SESSION` octet of one use of a session (Part 2 Table 32). `decrypt`, `encrypt` and the audit bits can be
-/// carried but are refused by [`HmacSession::authorize`] as [`Unsupported`].
+/// Which hash the XOR mask's KDFa runs on. Part 1 21.2 says the session's; the XOR `TPMT_SYM_DEF` carries one too
+/// (Part 2 Table 137).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XorHash {
+    /// `authHash` of the session.
+    SessionHash,
+    /// The hash named in the session's `symmetric` definition.
+    SymmetricSelector,
+}
+
+/// The open points of parameter encryption, each stated by the caller. No `Default`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParameterKnobs {
+    /// Trailing zeros of the `authValue` inside `sessionValue` (Part 1 21.1).
+    pub session_value_auth: AuthTrim,
+    /// The hash of XOR obfuscation.
+    pub xor_hash: XorHash,
+    /// The CFB segment size; pass [`crate::crypto::CFB_SEGMENT_FULL_BLOCK`].
+    pub cfb_segment_bits: u16,
+}
+
+/// The `symmetric` parameter of `TPM2_StartAuthSession` (`TPMT_SYM_DEF`, Part 2 Tables 137, 138 and 140): what the
+/// session encrypts parameters with. AES is the one block cipher here ([`Crypto`] has no other), and its mode is CFB,
+/// the only one Part 3 11.1 allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSymmetric {
+    /// `TPM_ALG_NULL`: the session cannot encrypt or decrypt parameters.
+    Null,
+    /// `TPM_ALG_XOR` with its hash selector.
+    Xor {
+        /// The hash in the `keyBits` slot.
+        hash: Alg,
+    },
+    /// `TPM_ALG_AES` in CFB mode.
+    AesCfb {
+        /// 128, 192 or 256.
+        key_bits: u16,
+    },
+}
+
+impl SessionSymmetric {
+    fn write(self, w: &mut Writer<'_>) -> Result<(), MarshalError> {
+        match self {
+            Self::Null => w.u16(Alg::NULL.raw()),
+            Self::Xor { hash } => {
+                w.u16(Alg::XOR.raw())?;
+                w.u16(hash.raw())
+            }
+            Self::AesCfb { key_bits } => {
+                w.u16(Alg::AES.raw())?;
+                w.u16(key_bits)?;
+                w.u16(Alg::CFB.raw())
+            }
+        }
+    }
+}
+
+/// The `TPMA_SESSION` octet of one use of a session (Part 2 Table 32). The audit bits can be carried but are refused as
+/// [`Unsupported`]; `decrypt` and `encrypt` are taken by [`authorize_command`] and refused by
+/// [`HmacSession::authorize`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SessionAttributes(u8);
 
@@ -468,13 +615,13 @@ impl SessionAttributes {
         self.with(attr::CONTINUE_SESSION, on)
     }
 
-    /// Set or clear `decrypt` (bit 5). Refused at use: parameter encryption is not built.
+    /// Set or clear `decrypt` (bit 5): the first command parameter goes encrypted. See [`authorize_command`].
     #[must_use]
     pub const fn with_decrypt(self, on: bool) -> Self {
         self.with(attr::DECRYPT, on)
     }
 
-    /// Set or clear `encrypt` (bit 6). Refused at use: parameter encryption is not built.
+    /// Set or clear `encrypt` (bit 6): the TPM encrypts the first response parameter. See [`authorize_command`].
     #[must_use]
     pub const fn with_encrypt(self, on: bool) -> Self {
         self.with(attr::ENCRYPT, on)
@@ -492,14 +639,26 @@ impl SessionAttributes {
         self.0 & attr::CONTINUE_SESSION != 0
     }
 
-    fn check_supported(self) -> Result<(), SessionError> {
-        if self.0 & (attr::DECRYPT | attr::ENCRYPT) != 0 {
-            return Err(SessionError::Unsupported(Unsupported::ParameterEncryption));
-        }
+    const fn decrypt(self) -> bool {
+        self.0 & attr::DECRYPT != 0
+    }
+
+    const fn encrypt(self) -> bool {
+        self.0 & attr::ENCRYPT != 0
+    }
+
+    fn check_no_audit(self) -> Result<(), SessionError> {
         if self.0 & (attr::AUDIT | attr::AUDIT_EXCLUSIVE | attr::AUDIT_RESET) != 0 {
             return Err(SessionError::Unsupported(Unsupported::Audit));
         }
         Ok(())
+    }
+
+    fn check_supported(self) -> Result<(), SessionError> {
+        if self.decrypt() || self.encrypt() {
+            return Err(SessionError::Unsupported(Unsupported::ParameterEncryption));
+        }
+        self.check_no_audit()
     }
 }
 
@@ -563,7 +722,8 @@ impl fmt::Debug for Salt<'_> {
     }
 }
 
-/// What `TPM2_StartAuthSession` is asked for. The `symmetric` parameter is always `TPM_ALG_NULL` here.
+/// What `TPM2_StartAuthSession` is asked for. The `symmetric` parameter is `TPM_ALG_NULL` unless
+/// [`SessionStart::with_symmetric`] says otherwise.
 #[derive(Debug)]
 pub struct StartParameters<'a> {
     /// `sessionType`; only `TPM_SE_HMAC` is built.
@@ -589,6 +749,7 @@ pub struct SessionStart {
     /// `authValue_bind || salt`, the KDF key; `None` for an unbound, unsalted session.
     kdf_key: Option<SecretBytes>,
     knobs: SessionKnobs,
+    symmetric: SessionSymmetric,
 }
 
 fn trimmed(bytes: &[u8]) -> &[u8] {
@@ -674,7 +835,27 @@ impl SessionStart {
             encrypted_salt: encrypted.to_vec(),
             kdf_key,
             knobs,
+            symmetric: SessionSymmetric::Null,
         })
+    }
+
+    /// Ask for a session that can encrypt parameters.
+    ///
+    /// # Errors
+    /// [`SessionError::SymmetricDefinition`] for an XOR hash of `TPM_ALG_NULL` (Part 2 Table 137),
+    /// [`SessionError::Crypto`] with [`CryptoError::UnsupportedKeyBits`] for an AES key size other than 128, 192 or 256.
+    pub fn with_symmetric(mut self, symmetric: SessionSymmetric) -> Result<Self, SessionError> {
+        match symmetric {
+            SessionSymmetric::Xor { hash: Alg::NULL } => {
+                return Err(SessionError::SymmetricDefinition);
+            }
+            SessionSymmetric::AesCfb { key_bits } if !matches!(key_bits, 128 | 192 | 256) => {
+                return Err(CryptoError::UnsupportedKeyBits(key_bits).into());
+            }
+            _ => {}
+        }
+        self.symmetric = symmetric;
+        Ok(self)
     }
 
     /// The `nonceCaller` that goes on the wire.
@@ -684,17 +865,18 @@ impl SessionStart {
     }
 
     /// Build the command (tag `TPM_ST_NO_SESSIONS`, handles `tpmKey` then `bind`, parameters in the order of Part 3
-    /// Table 15 with `symmetric` = `TPM_ALG_NULL`). Returns the number of octets written.
+    /// Table 15). Returns the number of octets written.
     ///
     /// # Errors
     /// [`SessionError::Framing`], [`SessionError::Marshal`].
     pub fn build(&self, out: &mut [u8], limits: &CommandLimits) -> Result<usize, SessionError> {
-        let mut params = alloc::vec![0u8; 2 + self.nonce_caller.len() + 2 + self.encrypted_salt.len() + 1 + 2 + 2];
+        // the last three fields: sessionType, symmetric (at most algorithm, keyBits, mode) and authHash
+        let mut params = alloc::vec![0u8; 2 + self.nonce_caller.len() + 2 + self.encrypted_salt.len() + 1 + 6 + 2];
         let mut w = Writer::new(&mut params);
         w.tpm2b(&self.nonce_caller, limits.framing.nonce)?;
         w.tpm2b(&self.encrypted_salt, Limit::at_most(usize::from(u16::MAX)))?;
         w.u8(self.session_type.raw())?;
-        w.u16(Alg::NULL.raw())?;
+        self.symmetric.write(&mut w)?;
         w.u16(self.alg.raw())?;
         let n = w.position();
         Ok(build_command(
@@ -766,6 +948,7 @@ impl SessionStart {
             nonce_caller: self.nonce_caller,
             bind: self.bind_name,
             knobs: self.knobs,
+            symmetric: self.symmetric,
             state: SessionState::Ready,
             pending: None,
         })
@@ -858,6 +1041,8 @@ struct Pending {
     key: SecretBytes,
     sent_attributes: u8,
     hmac_omitted: bool,
+    /// Set by [`authorize_command`]: only [`ExpectedResponse::verify`] may finish the exchange.
+    protected: bool,
 }
 
 /// An HMAC session: the key, the alg and the nonces, advanced one exchange at a time. Redacts in `Debug`, wiped on drop.
@@ -870,6 +1055,7 @@ pub struct HmacSession {
     nonce_caller: Vec<u8>,
     bind: Option<Name>,
     knobs: SessionKnobs,
+    symmetric: SessionSymmetric,
     state: SessionState,
     pending: Option<Pending>,
 }
@@ -897,6 +1083,12 @@ impl HmacSession {
     #[must_use]
     pub const fn alg(&self) -> Alg {
         self.alg
+    }
+
+    /// The `symmetric` definition the session was started with.
+    #[must_use]
+    pub const fn symmetric(&self) -> SessionSymmetric {
+        self.symmetric
     }
 
     /// The life-cycle state.
@@ -999,6 +1191,7 @@ impl HmacSession {
             key,
             sent_attributes: attrs[0],
             hmac_omitted,
+            protected: false,
         });
         Ok(IssuedAuthorization {
             session_handle: self.handle.raw(),
@@ -1029,7 +1222,8 @@ impl HmacSession {
     /// [`SessionError::NoExchangePending`], [`SessionError::Tpm`], [`SessionError::NoAuthorizationArea`],
     /// [`SessionError::MissingAuthorizationBlock`], [`SessionError::ResponseNonceSize`],
     /// [`SessionError::ResponseAttributes`], [`SessionError::ResponseHmacUnexpected`],
-    /// [`SessionError::ResponseHmacMismatch`], [`SessionError::Crypto`].
+    /// [`SessionError::ResponseHmacMismatch`], [`SessionError::Crypto`], and [`SessionError::ProtectedExchange`] (the
+    /// session is unchanged) for an exchange begun by [`authorize_command`].
     pub fn verify_response<C: Crypto + ?Sized>(
         &mut self,
         crypto: &C,
@@ -1039,17 +1233,13 @@ impl HmacSession {
         if self.state != SessionState::Awaiting {
             return Err(SessionError::NoExchangePending);
         }
+        if self.pending.as_ref().is_some_and(|p| p.protected) {
+            return Err(SessionError::ProtectedExchange);
+        }
         let result = self.verify_inner(crypto, response, index);
         match result {
-            Ok(nonce_tpm) => {
-                let closed = nonce_tpm.1;
-                self.nonce_tpm = nonce_tpm.0;
-                self.pending = None;
-                self.state = if closed {
-                    SessionState::Closed
-                } else {
-                    SessionState::Ready
-                };
+            Ok((nonce_tpm, closed)) => {
+                self.roll(nonce_tpm, closed);
                 Ok(())
             }
             Err(e) => {
@@ -1057,6 +1247,17 @@ impl HmacSession {
                 Err(e)
             }
         }
+    }
+
+    /// Take the `nonceTPM` of a verified response.
+    fn roll(&mut self, nonce_tpm: Vec<u8>, closed: bool) {
+        self.nonce_tpm = nonce_tpm;
+        self.pending = None;
+        self.state = if closed {
+            SessionState::Closed
+        } else {
+            SessionState::Ready
+        };
     }
 
     /// Returns the new `nonceTPM` and whether the session is now closed.
@@ -1119,5 +1320,427 @@ impl HmacSession {
             }
         }
         Ok((block.nonce.to_vec(), got & attr::CONTINUE_SESSION == 0))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Commands with parameter encryption, one to three sessions
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// What one session does in a command (Part 1 18.6).
+#[derive(Debug, Clone, Copy)]
+pub enum SessionRole<'a> {
+    /// It authorizes an entity of the command.
+    Authorization {
+        /// The entity's `authValue`. Needed also for [`AuthTarget::BoundEntity`] when the session encrypts or decrypts:
+        /// the HMAC key leaves it out there, `sessionValue` does not (Part 1 21.1).
+        auth_value: &'a AuthValue,
+        /// Whose HMAC key applies.
+        target: AuthTarget,
+    },
+    /// It authorizes nothing and is there to encrypt or decrypt.
+    Additional,
+}
+
+/// One session of a command given to [`authorize_command`].
+#[derive(Debug)]
+pub struct SessionEntry<'s, 'a> {
+    /// The session.
+    pub session: &'s mut HmacSession,
+    /// What it does.
+    pub role: SessionRole<'a>,
+    /// The attribute octet to send.
+    pub attributes: SessionAttributes,
+    /// The size of the new `nonceCaller`, zero up to the initial size.
+    pub nonce_len: usize,
+}
+
+/// A command ready for [`build_command`], from [`authorize_command`].
+pub struct ProtectedCommand {
+    /// The parameters for the wire: the first one encrypted when a session has `decrypt`.
+    pub parameters: Vec<u8>,
+    /// One block per session, in the order given.
+    pub authorizations: Vec<IssuedAuthorization>,
+    /// What the response is checked and decrypted with.
+    pub response: ExpectedResponse,
+}
+
+impl fmt::Debug for ProtectedCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // the parameters are in the clear when no session has `decrypt`
+        f.debug_struct("ProtectedCommand")
+            .field("parameters_len", &self.parameters.len())
+            .field("sessions", &self.authorizations.len())
+            .finish_non_exhaustive()
+    }
+}
+
+struct ResponseDecryption {
+    index: usize,
+    session_value: SecretBytes,
+}
+
+/// The response half of an exchange begun by [`authorize_command`].
+pub struct ExpectedResponse {
+    /// Handle and `nonceCaller` sent, per session.
+    sent: Vec<(u32, Vec<u8>)>,
+    knobs: ParameterKnobs,
+    decryption: Option<ResponseDecryption>,
+}
+
+impl fmt::Debug for ExpectedResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExpectedResponse")
+            .field("sessions", &self.sent.len())
+            .field("encrypted", &self.decryption.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The data octets of the `TPM2B_` that a parameter area starts with.
+fn first_sized(parameters: &[u8]) -> Result<core::ops::Range<usize>, SessionError> {
+    let not_sized = SessionError::ParameterNotSized {
+        len: parameters.len(),
+    };
+    let [a, b, rest @ ..] = parameters else {
+        return Err(not_sized);
+    };
+    let size = usize::from(u16::from_be_bytes([*a, *b]));
+    if size > rest.len() {
+        return Err(not_sized);
+    }
+    Ok(2..2 + size)
+}
+
+/// Encrypt or decrypt the data of the first parameter with a session's `symmetric` (Part 1 21.2, 21.3).
+fn transform<C: Crypto + ?Sized>(
+    c: &C,
+    knobs: ParameterKnobs,
+    symmetric: SessionSymmetric,
+    kdf: SessionKdf<'_>,
+    data: &mut [u8],
+    encrypt: bool,
+) -> Result<(), SessionError> {
+    match symmetric {
+        SessionSymmetric::Null => return Err(SessionError::SymmetricDefinition),
+        SessionSymmetric::Xor { hash } => {
+            let hash = match knobs.xor_hash {
+                XorHash::SessionHash => kdf.hash,
+                XorHash::SymmetricSelector => hash,
+            };
+            xor_obfuscate(c, &SessionKdf { hash, ..kdf }, data)?;
+        }
+        SessionSymmetric::AesCfb { key_bits } => {
+            let cfb = if encrypt { cfb_encrypt } else { cfb_decrypt };
+            cfb(c, &kdf, key_bits, knobs.cfb_segment_bits, data)?;
+        }
+    }
+    Ok(())
+}
+
+impl HmacSession {
+    /// `sessionValue` of Part 1 21.1.
+    fn session_value(&self, role: &SessionRole<'_>, trim: AuthTrim) -> SecretBytes {
+        let mut v = self.session_key.expose().to_vec();
+        if let SessionRole::Authorization { auth_value, .. } = role {
+            match trim {
+                AuthTrim::Strip => v.extend_from_slice(trimmed(auth_value.expose())),
+                AuthTrim::Keep => v.extend_from_slice(auth_value.expose()),
+            }
+        }
+        SecretBytes::new(v)
+    }
+
+    /// The command HMAC key of 19.6.5 for a role.
+    fn role_key(&self, role: &SessionRole<'_>) -> SecretBytes {
+        match *role {
+            SessionRole::Authorization { auth_value, target } => self.hmac_key(&Use {
+                auth_value,
+                target,
+                attributes: SessionAttributes::NONE,
+            }),
+            SessionRole::Additional => SecretBytes::new(self.session_key.expose().to_vec()),
+        }
+    }
+}
+
+/// Where the `decrypt` and `encrypt` sessions are, after checking the arrangement (Part 1 18.6, 21.1).
+fn arrange(
+    entries: &[SessionEntry<'_, '_>],
+) -> Result<(Option<usize>, Option<usize>), SessionError> {
+    let count = entries.len();
+    let authorizations = entries
+        .iter()
+        .filter(|e| matches!(e.role, SessionRole::Authorization { .. }))
+        .count();
+    if count == 0 || count > MAX_SESSIONS || authorizations > MAX_AUTHORIZATIONS {
+        return Err(SessionError::SessionCount { count });
+    }
+    let (mut decrypt, mut encrypt) = (None, None);
+    for (index, e) in entries.iter().enumerate() {
+        e.session.require_ready()?;
+        e.attributes.check_no_audit()?;
+        let unfit = SessionError::SessionArrangement { index };
+        match e.role {
+            SessionRole::Authorization { target, .. } => {
+                if index >= authorizations {
+                    return Err(unfit);
+                }
+                if target == AuthTarget::BoundEntity && e.session.bind.is_none() {
+                    return Err(SessionError::NotBound);
+                }
+            }
+            SessionRole::Additional => {
+                if !e.attributes.decrypt() && !e.attributes.encrypt() {
+                    return Err(unfit);
+                }
+            }
+        }
+        if entries[..index]
+            .iter()
+            .any(|other| other.session.handle == e.session.handle)
+        {
+            return Err(unfit);
+        }
+        for (on, slot) in [
+            (e.attributes.decrypt(), &mut decrypt),
+            (e.attributes.encrypt(), &mut encrypt),
+        ] {
+            if on {
+                if slot.replace(index).is_some() {
+                    return Err(unfit);
+                }
+                if e.session.symmetric == SessionSymmetric::Null {
+                    return Err(SessionError::NoSymmetric { index });
+                }
+            }
+        }
+        if e.nonce_len > e.session.nonce_size {
+            return Err(SessionError::NonceTooLong {
+                len: e.nonce_len,
+                max: e.session.nonce_size,
+            });
+        }
+    }
+    Ok((decrypt, encrypt))
+}
+
+/// Protect and authorize a command: encrypt the first parameter for the `decrypt` session, compute each session's
+/// `cpHash` over the result, and its HMAC. `command.parameters` is in the clear. Every session then awaits
+/// [`ExpectedResponse::verify`] (or [`HmacSession::abandon`]). On error every session is unchanged.
+///
+/// Authorizations come first, in the order of the entities they authorize, then the additional sessions.
+///
+/// # Errors
+/// [`SessionError::SessionCount`], [`SessionError::SessionArrangement`], [`SessionError::NoSymmetric`],
+/// [`SessionError::ParameterNotSized`], [`SessionError::Unsupported`] for audit attributes, and those of
+/// [`HmacSession::authorize`].
+#[allow(clippy::too_many_lines)] // one ordered sequence: encrypt, hash, HMAC, then commit
+pub fn authorize_command<C: Crypto + ?Sized>(
+    crypto: &mut C,
+    knobs: ParameterKnobs,
+    command: &CommandParts<'_>,
+    entries: &mut [SessionEntry<'_, '_>],
+) -> Result<ProtectedCommand, SessionError> {
+    let (decrypt, encrypt) = arrange(entries)?;
+    let data = match decrypt {
+        Some(_) => Some(first_sized(command.parameters)?),
+        None => None,
+    };
+    let mut nonces = Vec::with_capacity(entries.len());
+    for e in entries.iter() {
+        let mut nonce = alloc::vec![0u8; e.nonce_len];
+        crypto.random(&mut nonce)?;
+        nonces.push(nonce);
+    }
+
+    // Parameters are encrypted before any cpHash is computed (Part 1 21.1).
+    let mut parameters = command.parameters.to_vec();
+    if let (Some(i), Some(range)) = (decrypt, data) {
+        let e = &entries[i];
+        let value = e.session.session_value(&e.role, knobs.session_value_auth);
+        let kdf = SessionKdf {
+            hash: e.session.alg,
+            session_value: value.expose(),
+            nonce_newer: &nonces[i],
+            nonce_older: &e.session.nonce_tpm,
+        };
+        if let Err(err) = transform(
+            crypto,
+            knobs,
+            e.session.symmetric,
+            kdf,
+            &mut parameters[range],
+            true,
+        ) {
+            // not all of it may be ciphertext yet
+            parameters.fill(0);
+            return Err(err);
+        }
+    }
+
+    // nonceTPMdecrypt and nonceTPMencrypt, for the first authorization session only (19.6.5).
+    let mut extra: Vec<u8> = Vec::new();
+    if matches!(entries[0].role, SessionRole::Authorization { .. }) {
+        if let Some(d) = decrypt.filter(|&d| d != 0) {
+            extra.extend_from_slice(&entries[d].session.nonce_tpm);
+        }
+        if let Some(n) = encrypt.filter(|&n| n != 0 && Some(n) != decrypt) {
+            extra.extend_from_slice(&entries[n].session.nonce_tpm);
+        }
+    }
+
+    let mut blocks = Vec::with_capacity(entries.len());
+    let mut pending = Vec::with_capacity(entries.len());
+    for (i, (e, nonce)) in entries.iter().zip(&nonces).enumerate() {
+        let cp = cp_hash(
+            crypto,
+            e.session.alg,
+            command.code,
+            command.names,
+            &parameters,
+        )?;
+        let key = e.session.role_key(&e.role);
+        let attrs = [e.attributes.raw()];
+        let extra: &[u8] = if i == 0 { &extra } else { &[] };
+        let hmac_omitted = key.is_empty() && e.session.knobs.empty_key_hmac == EmptyKeyHmac::Omit;
+        let hmac = if hmac_omitted {
+            Vec::new()
+        } else {
+            hmac_of(
+                crypto,
+                e.session.alg,
+                key.expose(),
+                &[cp.as_bytes(), nonce, &e.session.nonce_tpm, extra, &attrs],
+            )?
+            .as_bytes()
+            .to_vec()
+        };
+        blocks.push(IssuedAuthorization {
+            session_handle: e.session.handle.raw(),
+            nonce: nonce.clone(),
+            attributes: attrs[0],
+            hmac,
+        });
+        pending.push(Pending {
+            code: command.code,
+            key,
+            sent_attributes: attrs[0],
+            hmac_omitted,
+            protected: true,
+        });
+    }
+    let decryption = encrypt.map(|index| ResponseDecryption {
+        index,
+        session_value: entries[index]
+            .session
+            .session_value(&entries[index].role, knobs.session_value_auth),
+    });
+
+    // Nothing can fail from here on.
+    let mut sent = Vec::with_capacity(entries.len());
+    for ((e, nonce), p) in entries.iter_mut().zip(nonces).zip(pending) {
+        sent.push((e.session.handle.raw(), nonce.clone()));
+        e.session.nonce_caller = nonce;
+        e.session.state = SessionState::Awaiting;
+        e.session.pending = Some(p);
+    }
+    Ok(ProtectedCommand {
+        parameters,
+        authorizations: blocks,
+        response: ExpectedResponse {
+            sent,
+            knobs,
+            decryption,
+        },
+    })
+}
+
+impl ExpectedResponse {
+    /// Check every session's response HMAC, then decrypt the first response parameter if a session had `encrypt`, and
+    /// return the parameter area in the clear. `sessions` are those of the command, in the same order. The nonces roll
+    /// only when everything passed; any failure poisons every session, and no parameters are returned.
+    ///
+    /// # Errors
+    /// [`SessionError::ExchangeMismatch`] (the sessions are unchanged), and otherwise those of
+    /// [`HmacSession::verify_response`], [`SessionError::ExtraAuthorizationBlocks`] and
+    /// [`SessionError::ParameterNotSized`].
+    pub fn verify<C: Crypto + ?Sized>(
+        self,
+        crypto: &C,
+        response: &Response<'_>,
+        sessions: &mut [&mut HmacSession],
+    ) -> Result<SecretBytes, SessionError> {
+        let same = sessions.len() == self.sent.len()
+            && sessions.iter().zip(&self.sent).all(|(s, (handle, nonce))| {
+                s.state == SessionState::Awaiting
+                    && s.handle.raw() == *handle
+                    && s.nonce_caller == *nonce
+                    && s.pending.as_ref().is_some_and(|p| p.protected)
+            });
+        if !same {
+            return Err(SessionError::ExchangeMismatch);
+        }
+        match self.verify_all(crypto, response, sessions) {
+            Ok((parameters, rolls)) => {
+                for (s, (nonce_tpm, closed)) in sessions.iter_mut().zip(rolls) {
+                    s.roll(nonce_tpm, closed);
+                }
+                Ok(parameters)
+            }
+            Err(e) => {
+                for s in sessions.iter_mut() {
+                    s.abandon();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn verify_all<C: Crypto + ?Sized>(
+        &self,
+        crypto: &C,
+        response: &Response<'_>,
+        sessions: &[&mut HmacSession],
+    ) -> Result<(SecretBytes, Vec<(Vec<u8>, bool)>), SessionError> {
+        let mut rolls = Vec::with_capacity(sessions.len());
+        for (index, s) in sessions.iter().enumerate() {
+            rolls.push(s.verify_inner(crypto, response, index)?);
+        }
+        let ok = match response {
+            Response::Success(s) => s,
+            // verify_inner has already returned the TPM's code
+            Response::Error(_) => return Err(SessionError::Poisoned),
+        };
+        if ok.authorizations.len() > sessions.len() {
+            return Err(SessionError::ExtraAuthorizationBlocks {
+                count: ok.authorizations.len(),
+            });
+        }
+        let mut parameters = ok.parameters.to_vec();
+        if let Some(d) = &self.decryption {
+            let range = first_sized(&parameters)?;
+            let s = &sessions[d.index];
+            let kdf = SessionKdf {
+                hash: s.alg,
+                session_value: d.session_value.expose(),
+                nonce_newer: &rolls[d.index].0,
+                nonce_older: &self.sent[d.index].1,
+            };
+            let result = transform(
+                crypto,
+                self.knobs,
+                s.symmetric,
+                kdf,
+                &mut parameters[range],
+                false,
+            );
+            if let Err(err) = result {
+                parameters.fill(0);
+                return Err(err);
+            }
+        }
+        Ok((SecretBytes::new(parameters), rolls))
     }
 }
