@@ -750,6 +750,40 @@ fn symmetric_data_sequence_auth_values_and_results_are_never_shown() {
     debug_is_clean(&got);
 }
 
+#[test]
+fn certified_index_contents_are_never_shown() {
+    let limits = tpmkit::attest_extra::ExtraAttestLimits::unbounded();
+    let command = tpmkit::attest_extra::AttestCommand::get_time(
+        Handle(0x8100_0001),
+        CANARY,
+        tpmkit::attest::SigScheme::Null,
+        &limits,
+    )
+    .unwrap();
+    debug_is_clean(&command);
+    error_is_clean(&command.build(&mut [0u8; 20], &[], &limits).unwrap_err());
+
+    // A constructed TPMS_ATTEST of TPM_ST_ATTEST_NV: an empty signer and nonce, the clock, then the canary as contents.
+    let mut signed = vec![0xFF, 0x54, 0x43, 0x47, 0x80, 0x14, 0, 0, 0, 0];
+    signed.extend_from_slice(&[0; 25]);
+    signed.extend_from_slice(&[0, 0, 0, 0, 0, 32]);
+    signed.extend_from_slice(CANARY);
+    let kind = tpmkit::attest_extra::ExtraKind::Nv;
+    let parsed = tpmkit::attest_extra::ExtraAttest::parse(&signed, kind, &limits).unwrap();
+    debug_is_clean(&parsed);
+    debug_is_clean(&parsed.attested);
+    let mut small = limits;
+    small.nv_buffer = Limit::at_most(4);
+    error_is_clean(&tpmkit::attest_extra::ExtraAttest::parse(&signed, kind, &small).unwrap_err());
+
+    let mut parameters = u16::try_from(signed.len()).unwrap().to_be_bytes().to_vec();
+    parameters.extend_from_slice(&signed);
+    parameters.extend_from_slice(&[0, 0x10]); // the NULL signature
+    let response = tpmkit::attest_extra::parse_nv_certify_parameters(&parameters, &limits).unwrap();
+    assert_eq!(response.signed, signed);
+    debug_is_clean(&response);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -785,6 +819,12 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("NvPublic", "auth_policy"),  // the public area of an NV Index
     ("NvReadPublicResponse", "public_area"), // the same, as received
     ("PcrDigest", "digest"),      // a measurement to extend or one the TPM computed
+    ("AttestHeader", "extra_data"), // the caller's nonce, echoed back
+    (
+        "ExtraAttested",
+        "creation_hash, digest, session_digest, audit_digest, command_digest",
+    ), // signed digests
+    ("X509Certification", "added_to_certificate, tbs_digest"), // certificate data and its digest
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
@@ -822,6 +862,8 @@ const SECRET_HOLDERS: &[&str] = &[
     "SymmetricCommand",
     "TicketedDigest",
     "CipherOutput",
+    "AttestCommand",
+    "ExtraAttested",
 ];
 
 struct Item {

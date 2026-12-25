@@ -9,6 +9,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod attest;
+pub mod attest_extra;
 pub mod auth;
 pub mod commands;
 pub mod constants;
