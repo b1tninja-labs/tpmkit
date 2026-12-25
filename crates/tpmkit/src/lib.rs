@@ -24,6 +24,7 @@ pub mod object;
 pub mod object_extra;
 pub mod operate;
 pub mod pcr;
+pub mod platform;
 pub mod policy;
 pub mod secret;
 pub mod session;
