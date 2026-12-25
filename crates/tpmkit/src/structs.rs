@@ -44,8 +44,9 @@
 //! `ECDSA`. Not built, so `Unsupported`: `TPM_ALG_SYMCIPHER` objects, `TPM_ALG_SM2`, HMAC signatures (a `TPMT_HA`, whose
 //! length needs a digest-size table), and every selector Rev 01.59 does not name.
 //!
-//! On a marshal error the [`Writer`] may hold a partial structure and its position cannot be rewound from here, so the
-//! caller discards the output; the sized (`TPM2B_`) forms do restore the position. Reads restore the [`Reader`].
+//! A failed write leaves the [`Writer`] where it started (every `write` and `write_tpm2b` restores the position, via
+//! `Writer::restoring`), so the caller may retry or write something else into the same buffer; octets past the position
+//! are unspecified. Reads restore the [`Reader`].
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -312,6 +313,9 @@ fn is_block_cipher(alg: Alg) -> bool {
         c.kinds.contains(AlgKinds::SYMMETRIC)
             && !c.kinds.contains(AlgKinds::HASH)
             && !c.kinds.contains(AlgKinds::ENCRYPTION)
+            // `TPM_ALG_SYMCIPHER` is type `O S` (Table 9) but is not a block cipher: the `!ALG.S` list of
+            // `TPMI_ALG_SYM_OBJECT` (Table 68) does not hold it.
+            && !c.kinds.contains(AlgKinds::OBJECT)
     })
 }
 
@@ -346,6 +350,11 @@ impl SymDefObject {
     /// [`StructError::Unsupported`] if a `Block` names an algorithm that is not a block cipher (it would not read
     /// back), or [`MarshalError::OutputFull`].
     pub fn write(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
         match *self {
             Self::Null => write_alg(w, Alg::NULL),
             Self::Block {
@@ -416,6 +425,11 @@ impl RsaScheme {
     /// # Errors
     /// [`MarshalError::OutputFull`].
     pub fn write(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
         match *self {
             Self::Null => write_alg(w, Alg::NULL),
             Self::Rsaes => write_alg(w, Alg::RSAES),
@@ -500,6 +514,11 @@ impl EccScheme {
     /// # Errors
     /// [`MarshalError::OutputFull`].
     pub fn write(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
         let (alg, hash) = match *self {
             Self::Null => return write_alg(w, Alg::NULL),
             Self::Ecdsa { hash } => (Alg::ECDSA, hash),
@@ -569,6 +588,11 @@ impl KdfScheme {
     /// # Errors
     /// [`MarshalError::OutputFull`].
     pub fn write(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
         let (alg, hash) = match *self {
             Self::Null => return write_alg(w, Alg::NULL),
             Self::Mgf1 { hash } => (Alg::MGF1, hash),
@@ -627,6 +651,11 @@ impl KeyedHashScheme {
     /// # Errors
     /// [`MarshalError::OutputFull`].
     pub fn write(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>) -> Result<(), StructError> {
         match *self {
             Self::Null => write_alg(w, Alg::NULL),
             Self::Hmac { hash } => {
@@ -674,6 +703,11 @@ impl EccPoint {
     /// # Errors
     /// A size outside `limits.ecc_parameter` or [`MarshalError::OutputFull`].
     pub fn write(&self, w: &mut Writer<'_>, limits: &StructLimits) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w, limits))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>, limits: &StructLimits) -> Result<(), StructError> {
         w.tpm2b(&self.x, limits.ecc_parameter)?;
         w.tpm2b(&self.y, limits.ecc_parameter)?;
         Ok(())
@@ -732,6 +766,11 @@ impl SensitiveCreate {
     /// # Errors
     /// A size outside its limit or [`MarshalError::OutputFull`].
     pub fn write(&self, w: &mut Writer<'_>, limits: &StructLimits) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w, limits))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>, limits: &StructLimits) -> Result<(), StructError> {
         w.tpm2b(self.user_auth.expose(), limits.auth)?;
         w.tpm2b(self.data.expose(), limits.sensitive_data)?;
         Ok(())
@@ -922,6 +961,11 @@ impl Public {
     /// A size outside its limit, an unsupported symmetric algorithm, or [`MarshalError::OutputFull`]. The writer may
     /// hold a partial structure.
     pub fn write(&self, w: &mut Writer<'_>, limits: &StructLimits) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w, limits))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>, limits: &StructLimits) -> Result<(), StructError> {
         write_alg(w, self.body.algorithm())?;
         write_alg(w, self.name_alg)?;
         w.u32(self.attributes.0)?;
@@ -1054,6 +1098,11 @@ impl Signature {
     /// # Errors
     /// A size outside its limit or [`MarshalError::OutputFull`]. The writer may hold a partial structure.
     pub fn write(&self, w: &mut Writer<'_>, limits: &StructLimits) -> Result<(), StructError> {
+        w.restoring(|w| self.write_inner(w, limits))
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn write_inner(&self, w: &mut Writer<'_>, limits: &StructLimits) -> Result<(), StructError> {
         let rsa = |w: &mut Writer<'_>, alg: Alg, s: &RsaSignature| -> Result<(), StructError> {
             write_alg(w, alg)?;
             write_alg(w, s.hash)?;

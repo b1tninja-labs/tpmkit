@@ -351,6 +351,20 @@ impl<'a> Writer<'a> {
         self.pos
     }
 
+    /// Run `f`; if it fails, put the position back where it was before `f`, so a failed multi-field write leaves
+    /// nothing behind.
+    ///
+    /// # Errors
+    /// Whatever `f` returns.
+    pub fn restoring<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        let start = self.pos;
+        let out = f(self);
+        if out.is_err() {
+            self.pos = start;
+        }
+        out
+    }
+
     /// Room left.
     #[must_use]
     pub const fn remaining(&self) -> usize {

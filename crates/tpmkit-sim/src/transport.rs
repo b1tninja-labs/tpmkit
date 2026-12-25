@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tpmkit::transport::Transport;
 
@@ -16,7 +16,9 @@ pub struct SimConfig {
     pub locality: u8,
     /// Longest wait for each connection to be made. Must be nonzero.
     pub connect_timeout: Duration,
-    /// Longest wait for any single read or write. Must be nonzero.
+    /// Longest time one whole exchange (or one signal and its acknowledgement) may take, writing the request and
+    /// reading the reply together. It is a deadline for the exchange, not a timeout per `read` call, so a peer that
+    /// trickles octets cannot extend it. Must be nonzero.
     pub io_timeout: Duration,
     /// Longest command sent and longest reply accepted, in octets. A declared reply size above it is refused
     /// before anything is allocated for it.
@@ -59,6 +61,10 @@ pub enum SimError {
         /// Length of the caller's buffer.
         capacity: usize,
     },
+    /// An earlier exchange or signal on this connection failed part-way (timeout, short read, close, an I/O
+    /// error or a refused declared size), so unread or half-sent octets may be on the stream and the next reply
+    /// could belong to an older request. The connection is refused for reuse; connect again.
+    Poisoned,
 }
 
 impl fmt::Display for SimError {
@@ -70,6 +76,9 @@ impl fmt::Display for SimError {
             Self::Closed(s) => write!(f, "peer closed the connection ({s:?})"),
             Self::Io(s, k) => write!(f, "i/o error ({s:?}): {k}"),
             Self::Frame(e) => write!(f, "framing: {e}"),
+            Self::Poisoned => {
+                f.write_str("connection poisoned by an earlier failed exchange; connect again")
+            }
             Self::ResponseTooLong { needed, capacity } => {
                 write!(
                     f,
@@ -120,6 +129,8 @@ pub struct SimTransport {
     command: TcpStream,
     platform: TcpStream,
     config: SimConfig,
+    command_poisoned: bool,
+    platform_poisoned: bool,
 }
 
 fn open(addr: SocketAddr, step: Step, config: &SimConfig) -> Result<TcpStream, SimError> {
@@ -152,6 +163,8 @@ impl SimTransport {
             command,
             platform,
             config,
+            command_poisoned: false,
+            platform_poisoned: false,
         })
     }
 
@@ -165,15 +178,27 @@ impl SimTransport {
 
     /// Send one platform signal and require the zero acknowledgement.
     ///
+    /// Any failure other than [`FrameError::AckNotZero`] poisons the platform connection: every later signal
+    /// returns [`SimError::Poisoned`], because a late acknowledgement would be taken for the next signal's.
+    ///
     /// # Errors
-    /// An I/O failure or [`FrameError::AckNotZero`].
+    /// An I/O failure, [`FrameError::AckNotZero`] or [`SimError::Poisoned`].
     pub fn signal(&mut self, signal: Signal) -> Result<(), SimError> {
-        self.platform
-            .write_all(&frame::signal_frame(signal))
-            .map_err(|e| map_io(Step::Write, &e))?;
-        let ack = read_array::<4>(&mut self.platform)?;
-        frame::check_ack(ack)?;
-        Ok(())
+        if self.platform_poisoned {
+            return Err(SimError::Poisoned);
+        }
+        let deadline = Instant::now() + self.config.io_timeout;
+        let r = (|| {
+            write_all_by(&mut self.platform, &frame::signal_frame(signal), deadline)?;
+            let ack = read_array::<4>(&mut self.platform, deadline)?;
+            frame::check_ack(ack)?;
+            Ok(())
+        })();
+        if r.as_ref().err().is_some_and(|e| !keeps_sync(e)) {
+            self.platform_poisoned = true;
+            let _ = self.platform.shutdown(std::net::Shutdown::Both);
+        }
+        r
     }
 
     /// `TPM_SIGNAL_POWER_ON`.
@@ -193,37 +218,125 @@ impl SimTransport {
     }
 }
 
-fn read_array<const N: usize>(s: &mut TcpStream) -> Result<[u8; N], SimError> {
+/// Errors after which the whole reply was consumed, so the stream is still aligned on a request boundary.
+fn keeps_sync(e: &SimError) -> bool {
+    matches!(
+        e,
+        SimError::ResponseTooLong { .. } | SimError::Frame(FrameError::AckNotZero { .. })
+    )
+}
+
+/// Time left before `deadline`, as a timeout for one socket call; `TimedOut(step)` when none is left.
+fn remaining(deadline: Instant, step: Step) -> Result<Duration, SimError> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        Err(SimError::TimedOut(step))
+    } else {
+        Ok(left)
+    }
+}
+
+fn write_all_by(s: &mut TcpStream, mut buf: &[u8], deadline: Instant) -> Result<(), SimError> {
+    while !buf.is_empty() {
+        s.set_write_timeout(Some(remaining(deadline, Step::Write)?))
+            .map_err(|e| map_io(Step::Write, &e))?;
+        match s.write(buf) {
+            Ok(0) => return Err(SimError::Closed(Step::Write)),
+            Ok(n) => buf = &buf[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(map_io(Step::Write, &e)),
+        }
+    }
+    Ok(())
+}
+
+fn read_full(s: &mut TcpStream, mut buf: &mut [u8], deadline: Instant) -> Result<(), SimError> {
+    while !buf.is_empty() {
+        s.set_read_timeout(Some(remaining(deadline, Step::Read)?))
+            .map_err(|e| map_io(Step::Read, &e))?;
+        match s.read(buf) {
+            Ok(0) => return Err(SimError::Closed(Step::Read)),
+            Ok(n) => buf = &mut buf[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(map_io(Step::Read, &e)),
+        }
+    }
+    Ok(())
+}
+
+/// Read and throw away `n` octets.
+fn discard(s: &mut TcpStream, mut n: usize, deadline: Instant) -> Result<(), SimError> {
+    let mut scratch = [0u8; 512];
+    while n > 0 {
+        let k = n.min(scratch.len());
+        read_full(s, &mut scratch[..k], deadline)?;
+        n -= k;
+    }
+    Ok(())
+}
+
+fn read_array<const N: usize>(s: &mut TcpStream, deadline: Instant) -> Result<[u8; N], SimError> {
     let mut b = [0u8; N];
-    s.read_exact(&mut b).map_err(|e| map_io(Step::Read, &e))?;
+    read_full(s, &mut b, deadline)?;
     Ok(b)
+}
+
+impl SimTransport {
+    fn exchange_inner(
+        &mut self,
+        command: &[u8],
+        response: &mut [u8],
+        deadline: Instant,
+        sent: &mut bool,
+    ) -> Result<usize, SimError> {
+        let max = self.config.max_frame;
+        let mut out = vec![0u8; frame::SEND_PREFIX_LEN + command.len().min(max.saturating_add(1))];
+        let n = frame::build_send_command(&mut out, self.config.locality, command, max)?;
+        *sent = true;
+        write_all_by(&mut self.command, &out[..n], deadline)?;
+
+        let len = frame::parse_reply_len(read_array::<4>(&mut self.command, deadline)?, max)?;
+        // Read straight into the caller's buffer when the reply fits; otherwise drain it so the stream stays
+        // aligned and report the size.
+        let fits = len <= response.len();
+        if fits {
+            read_full(&mut self.command, &mut response[..len], deadline)?;
+        } else {
+            discard(&mut self.command, len, deadline)?;
+        }
+        frame::check_ack(read_array::<4>(&mut self.command, deadline)?)?;
+        if fits {
+            Ok(len)
+        } else {
+            Err(SimError::ResponseTooLong {
+                needed: len,
+                capacity: response.len(),
+            })
+        }
+    }
 }
 
 impl Transport for SimTransport {
     type Error = SimError;
 
+    /// One command and its reply, all within one `io_timeout` deadline.
+    ///
+    /// After any failure that leaves octets unread or unsent (timeout, close, I/O error, a declared reply size
+    /// above `max_frame`) the command connection is poisoned and every later call returns
+    /// [`SimError::Poisoned`]. A command refused before anything was sent, a reply too long for `response`
+    /// (the whole reply is drained) and a non-zero acknowledgement leave it usable. A simulator that is powered
+    /// off answers every command with an empty reply, which this returns as `Ok(0)`.
     fn exchange(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, SimError> {
-        let max = self.config.max_frame;
-        let mut out = vec![0u8; frame::SEND_PREFIX_LEN + command.len().min(max.saturating_add(1))];
-        let n = frame::build_send_command(&mut out, self.config.locality, command, max)?;
-        self.command
-            .write_all(&out[..n])
-            .map_err(|e| map_io(Step::Write, &e))?;
-
-        let len = frame::parse_reply_len(read_array::<4>(&mut self.command)?, max)?;
-        let mut reply = vec![0u8; len];
-        self.command
-            .read_exact(&mut reply)
-            .map_err(|e| map_io(Step::Read, &e))?;
-        frame::check_ack(read_array::<4>(&mut self.command)?)?;
-
-        if reply.len() > response.len() {
-            return Err(SimError::ResponseTooLong {
-                needed: reply.len(),
-                capacity: response.len(),
-            });
+        if self.command_poisoned {
+            return Err(SimError::Poisoned);
         }
-        response[..len].copy_from_slice(&reply);
-        Ok(len)
+        let deadline = Instant::now() + self.config.io_timeout;
+        let mut sent = false;
+        let r = self.exchange_inner(command, response, deadline, &mut sent);
+        if sent && r.as_ref().err().is_some_and(|e| !keeps_sync(e)) {
+            self.command_poisoned = true;
+            let _ = self.command.shutdown(std::net::Shutdown::Both);
+        }
+        r
     }
 }

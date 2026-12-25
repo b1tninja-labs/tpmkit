@@ -992,3 +992,165 @@ fn errors_display_without_input_bytes() {
     let e = read_public(&RSA_PUBLIC[..5]).unwrap_err();
     assert!(e.to_string().contains("truncated"));
 }
+
+#[test]
+fn symcipher_is_not_a_symmetric_object_block_cipher() {
+    // TPM_ALG_SYMCIPHER 0x0025 is type `O S` in Table 9 but is not in the TPMI_ALG_SYM_OBJECT list (Table 68).
+    let wire = [0x00, 0x25, 0x00, 0x80, 0x00, 0x43];
+    assert_eq!(
+        SymDefObject::read(&mut Reader::new(&wire)),
+        Err(StructError::Unsupported {
+            selector_of: Selector::SymmetricObject,
+            selector: 0x0025
+        })
+    );
+    let mut buf = [0u8; 8];
+    let mut w = Writer::new(&mut buf);
+    assert_eq!(
+        SymDefObject::Block {
+            algorithm: Alg::SYMCIPHER,
+            key_bits: 128,
+            mode: Alg(0x0043)
+        }
+        .write(&mut w),
+        Err(StructError::Unsupported {
+            selector_of: Selector::SymmetricObject,
+            selector: 0x0025
+        })
+    );
+    assert_eq!(w.position(), 0);
+    // the four block ciphers are still accepted
+    for alg in [Alg::TDES, Alg::AES, Alg::SM4, Alg::CAMELLIA] {
+        let [hi, lo] = alg.0.to_be_bytes();
+        let wire = [hi, lo, 0x00, 0x80, 0x00, 0x43];
+        assert!(
+            matches!(
+                SymDefObject::read(&mut Reader::new(&wire)),
+                Ok(SymDefObject::Block { algorithm, .. }) if algorithm == alg
+            ),
+            "{alg:?}"
+        );
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_failed_write_leaves_the_writer_where_it_started() {
+    // size failures after several fields were already written
+    let tiny_rsa = StructLimits {
+        rsa_key: Limit::at_most(3),
+        ..LIMITS
+    };
+    let tiny_ecc = StructLimits {
+        ecc_parameter: Limit::at_most(3),
+        ..LIMITS
+    };
+    let rsa = read_public(&RSA_PUBLIC).unwrap();
+    let ecc = read_public(&ECC_PUBLIC).unwrap();
+    let sig = read_signature(&SIG_ECDSA).unwrap();
+    let rsig = read_signature(&SIG_RSASSA).unwrap();
+    let point = EccPoint {
+        x: vec![1, 2],
+        y: vec![3, 4, 5, 6],
+    };
+    let sc = SensitiveCreate {
+        user_auth: tpmkit::secret::SecretBytes::new(vec![1]),
+        data: tpmkit::secret::SecretBytes::new(vec![2; 9]),
+    };
+    let tiny_data = StructLimits {
+        sensitive_data: Limit::at_most(3),
+        ..LIMITS
+    };
+    let mut buf = [0u8; 256];
+    for (what, r) in [
+        ("rsa public", {
+            let mut w = Writer::new(&mut buf);
+            w.u16(0xFFFF).unwrap();
+            let r = rsa.write(&mut w, &tiny_rsa);
+            assert_eq!(w.position(), 2, "rsa public");
+            r
+        }),
+        ("ecc public", {
+            let mut w = Writer::new(&mut buf);
+            w.u16(0xFFFF).unwrap();
+            let r = ecc.write(&mut w, &tiny_ecc);
+            assert_eq!(w.position(), 2, "ecc public");
+            r
+        }),
+        ("ecdsa signature", {
+            let mut w = Writer::new(&mut buf);
+            w.u16(0xFFFF).unwrap();
+            let r = sig.write(
+                &mut w,
+                &StructLimits {
+                    ecc_parameter: Limit::at_most(2),
+                    ..LIMITS
+                },
+            );
+            assert_eq!(w.position(), 2, "ecdsa signature");
+            r
+        }),
+        ("rsa signature", {
+            let mut w = Writer::new(&mut buf);
+            w.u16(0xFFFF).unwrap();
+            let r = rsig.write(&mut w, &tiny_rsa);
+            assert_eq!(w.position(), 2, "rsa signature");
+            r
+        }),
+        ("ecc point", {
+            let mut w = Writer::new(&mut buf);
+            w.u16(0xFFFF).unwrap();
+            let r = point.write(&mut w, &tiny_ecc);
+            assert_eq!(w.position(), 2, "ecc point");
+            r
+        }),
+        ("sensitive create", {
+            let mut w = Writer::new(&mut buf);
+            w.u16(0xFFFF).unwrap();
+            let r = sc.write(&mut w, &tiny_data);
+            assert_eq!(w.position(), 2, "sensitive create");
+            r
+        }),
+    ] {
+        assert!(r.is_err(), "{what} must fail");
+    }
+
+    // an output buffer that fills part-way, at every length, for every multi-field writer
+    for n in 0..RSA_PUBLIC.len() {
+        let mut b = vec![0u8; n];
+        let mut w = Writer::new(&mut b);
+        assert!(rsa.write(&mut w, &LIMITS).is_err());
+        assert_eq!(w.position(), 0, "rsa public, buffer {n}");
+    }
+    for n in 0..ECC_PUBLIC.len() {
+        let mut b = vec![0u8; n];
+        let mut w = Writer::new(&mut b);
+        assert!(ecc.write(&mut w, &LIMITS).is_err());
+        assert_eq!(w.position(), 0, "ecc public, buffer {n}");
+    }
+    for n in 0..SIG_ECDSA.len() {
+        let mut b = vec![0u8; n];
+        let mut w = Writer::new(&mut b);
+        assert!(sig.write(&mut w, &LIMITS).is_err());
+        assert_eq!(w.position(), 0, "ecdsa signature, buffer {n}");
+    }
+    for n in 0..8 {
+        let mut b = vec![0u8; n];
+        let mut w = Writer::new(&mut b);
+        assert!(point.write(&mut w, &LIMITS).is_err());
+        assert_eq!(w.position(), 0, "ecc point, buffer {n}");
+    }
+    for n in 0..13 {
+        let mut b = vec![0u8; n];
+        let mut w = Writer::new(&mut b);
+        assert!(sc.write(&mut w, &LIMITS).is_err());
+        assert_eq!(w.position(), 0, "sensitive create, buffer {n}");
+    }
+    for n in 0..4 {
+        let mut b = vec![0u8; n];
+        let mut w = Writer::new(&mut b);
+        let s = EccScheme::read(&mut Reader::new(&[0x00, 0x1A, 0x00, 0x0B, 0x00, 0x01])).unwrap();
+        assert!(s.write(&mut w).is_err());
+        assert_eq!(w.position(), 0, "ecdaa scheme, buffer {n}");
+    }
+}
