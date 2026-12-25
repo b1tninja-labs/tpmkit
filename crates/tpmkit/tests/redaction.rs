@@ -33,6 +33,7 @@ use tpmkit::structs::{
     SensitiveCreate, StructLimits, SymDefObject,
 };
 use tpmkit::transport::ScriptedTransport;
+use tpmkit::utility::{UtilityLimits, parse_get_random_parameters, stir_random_parameters};
 
 #[test]
 fn fixed_secret_redacts() {
@@ -501,6 +502,30 @@ fn private_areas_new_auth_values_and_unsealed_data_are_never_shown() {
     error_is_clean(&changed.build(&mut [0u8; 20], &[], &limits).unwrap_err());
 }
 
+#[test]
+fn random_octets_and_stirred_input_are_never_shown() {
+    let limits = UtilityLimits {
+        command: CommandLimits::unbounded(),
+        structs: StructLimits::unbounded(),
+        max_buffer: Limit::at_most(1024),
+        algorithms: Limit::at_most(8),
+    };
+    let mut sized = 32u16.to_be_bytes().to_vec();
+    sized.extend_from_slice(CANARY);
+    let random = parse_get_random_parameters(&sized, 32, &limits).unwrap();
+    assert_eq!(random.expose(), CANARY);
+    debug_is_clean(&random);
+    error_is_clean(&parse_get_random_parameters(&sized, 8, &limits).unwrap_err());
+    error_is_clean(&parse_get_random_parameters(&sized[..20], 32, &limits).unwrap_err());
+    debug_is_clean(&stir_random_parameters(CANARY, &limits).unwrap());
+    let mut long = CANARY.repeat(5);
+    error_is_clean(&stir_random_parameters(&long, &limits).unwrap_err());
+    long.truncate(32);
+    let mut small = limits;
+    small.structs.sensitive_data = Limit::at_most(4);
+    error_is_clean(&stir_random_parameters(&long, &small).unwrap_err());
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -532,6 +557,7 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("ReadPublicResponse", "public_area"), // a public area
     ("PublicKeyComponents", "modulus, x, y"), // a public key
     ("Template", "Raw"),          // a public template; derivation label and context are not secrets
+    ("TestResult", "out_data"),   // the manufacturer's self-test diagnostics
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
@@ -556,6 +582,7 @@ const SECRET_HOLDERS: &[&str] = &[
     "SensitiveKey",
     "ExtraCommand",
     "UnsealedData",
+    "RandomBytes",
 ];
 
 struct Item {
