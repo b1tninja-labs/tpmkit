@@ -873,6 +873,38 @@ fn encrypt_messages_base_names_and_shared_points_are_never_shown() {
     );
 }
 
+#[test]
+fn policy_tickets_are_never_shown() {
+    let limits = CommandLimits::unbounded();
+    // timeout (empty), TPM_ST_AUTH_SECRET, the owner hierarchy, then the canary as the ticket digest.
+    let mut reply = vec![0x80, 0x01, 0, 0, 0, 52, 0, 0, 0, 0, 0, 0];
+    reply.extend_from_slice(&[0x80, 0x23, 0x40, 0, 0, 1, 0, 32]);
+    reply.extend_from_slice(CANARY);
+    let got = tpmkit::policy_assert::parse_policy_secret_response(&reply, &limits).unwrap();
+    assert_eq!(got.ticket.digest, CANARY);
+    debug_is_clean(&got);
+    debug_is_clean(&got.ticket);
+    error_is_clean(
+        &tpmkit::policy_assert::parse_policy_signed_response(&reply, &limits).unwrap_err(),
+    );
+    let session = PolicySessionHandle::new(0x0300_0001).unwrap();
+    let name = Name::from_bytes(&[0x40, 0, 0, 1]).unwrap();
+    error_is_clean(
+        &tpmkit::policy_assert::build_policy_ticket(
+            &mut [0u8; 20],
+            session,
+            &[],
+            &[],
+            &[],
+            &name,
+            &got.ticket,
+            &[],
+            &limits,
+        )
+        .unwrap_err(),
+    );
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -917,6 +949,8 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("RsaEncryptRequest", "label"), // the OAEP label, a public parameter; the message is in SecretBytes
     ("EccCurveDetail", "p, a, b, g_x, g_y, n, h"), // the registry numbers of a curve
     ("CommitRequest", "y2"),        // the y-coordinate of a base point; s2 is in SecretBytes
+    ("Qualifiers", "nonce_tpm, cp_hash_a, policy_ref"), // a session nonce, a command digest and a public reference
+    ("Authorized", "timeout"), // TPM-specific expiry octets; the ticket beside it redacts itself
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
