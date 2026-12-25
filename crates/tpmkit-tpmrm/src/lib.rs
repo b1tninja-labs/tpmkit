@@ -1,0 +1,30 @@
+//! A [`tpmkit::transport::Transport`] over the Linux resource-managed TPM character device, `/dev/tpmrm0`.
+//!
+//! [`TpmrmTransport`] is generic over [`std::io::Read`] + [`std::io::Write`], so its handling of partial reads and writes is testable
+//! anywhere with a fake. Opening the device itself (`TpmrmTransport::open`) exists on Linux only.
+//!
+//! The device behaviour relied on here is taken from the kernel's driver source, not from kernel documentation (which
+//! has no page for this device); files, commit and what is not verified are in `docs/sources.md`, "Linux TPM character
+//! devices". In short:
+//!
+//! * One `write` is one whole command, of at most [`MAX_MESSAGE`] octets. The remainder of a short write cannot be
+//!   sent: a second `write` is a new command.
+//! * A blocking `write` returns after the TPM has answered. The response may then be read in pieces; a `read` with
+//!   nothing left returns 0.
+//! * There is no cancel and, with `std` alone, no deadline: an exchange blocks until the kernel finishes the command or
+//!   gives up on it itself. The file must be in blocking mode; `poll` is not used.
+//! * The kernel resubmits a command answered "retry" or "testing" itself, so there is no retry loop here.
+//!
+//! # Handles and slots
+//!
+//! Each open file is one resource-manager space with 3 transient-object slots and 3 session slots. Transient handles
+//! seen by the caller are virtual; session handles are the TPM's own. The source shows no translation of a handle
+//! passed as a command *parameter*, which is how `TPM2_FlushContext` takes it, so flushing a transient object is not
+//! known to free its slot (unverified: it has not been run against a device). Dropping the transport closes the file,
+//! which flushes the space's sessions and discards its saved objects; that is the release this crate can rely on.
+//!
+//! A result through a fake is a result about this crate's handling, never about a kernel or a TPM.
+
+mod transport;
+
+pub use transport::{DEVICE_PATH, MAX_MESSAGE, Step, TpmrmError, TpmrmTransport};
