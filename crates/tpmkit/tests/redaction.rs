@@ -491,6 +491,7 @@ const SECRET_HOLDERS: &[&str] = &[
     "SensitiveCreate",
     "SessionRole",
     "Bind",
+    "BindRecord", // private; the authValue is held in SecretBytes, which prints a length
     "SessionStart",
     "Use",
     "Pending",
