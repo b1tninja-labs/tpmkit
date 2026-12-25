@@ -12,9 +12,12 @@ use tpmkit::auth::{
 use tpmkit::commands::CommandLimits;
 use tpmkit::constants::EccCurve;
 use tpmkit::constants::{Alg, CommandCode, SessionType};
+use tpmkit::context::{ContextLimits, SavedContext, build_context_load};
 use tpmkit::crypto::{Crypto, CryptoError, LABEL_ATH, SessionKdf, cfb_encrypt};
 use tpmkit::framing::{parse_command, parse_response};
 use tpmkit::handles::{Handle, Name, PersistentHandle, PolicySessionHandle};
+use tpmkit::handles::PcrHandle;
+use tpmkit::handles::{Handle, Name, PolicySessionHandle};
 use tpmkit::marshal::{Limit, Reader, Writer};
 use tpmkit::object::{Creation, Hierarchy, ObjectCommand, ObjectHandle, ObjectLimits};
 use tpmkit::object_extra::{
@@ -29,6 +32,7 @@ use tpmkit::nv::{
 };
 use tpmkit::object::{Creation, Hierarchy, ObjectCommand, ObjectLimits, Provision};
 use tpmkit::operate::{EcdhRequest, OperateLimits, RsaDecryptRequest};
+use tpmkit::pcr::{PcrCommand, PcrLimits};
 use tpmkit::policy::build_policy_password;
 use tpmkit::secret::{Secret, SecretBytes};
 use tpmkit::session::{
@@ -567,6 +571,36 @@ fn nv_auth_values_and_data_are_never_shown() {
     error_is_clean(&parse_empty_response(&response).unwrap_err());
 }
 
+#[test]
+fn pcr_commands_and_saved_contexts_are_never_shown() {
+    let limits = PcrLimits::unbounded();
+    let pcr = PcrHandle::from_index(16).unwrap();
+    let auth = canary_auth();
+    let set = PcrCommand::set_auth_value(pcr, &auth, &limits).unwrap();
+    debug_is_clean(&set);
+    debug_is_clean(&set.password(&[PasswordAuthorization::new(&auth)]).unwrap());
+    debug_is_clean(&PcrCommand::event(pcr.into(), CANARY).unwrap());
+    let mut small = limits;
+    small.command.digest_size = Limit::at_most(4);
+    error_is_clean(&PcrCommand::set_auth_value(pcr, &auth, &small).unwrap_err());
+    error_is_clean(&set.build(&mut [0u8; 20], &[], &limits).unwrap_err());
+
+    let limits = ContextLimits::unbounded();
+    // sequence 1, an ordinary object, the NULL hierarchy, then the canary as the blob.
+    let mut octets = vec![0, 0, 0, 0, 0, 0, 0, 1, 0x80, 0, 0, 0, 0x40, 0, 0, 7, 0, 32];
+    octets.extend_from_slice(CANARY);
+    let context = SavedContext::from_bytes(&octets, &limits).unwrap();
+    debug_is_clean(&context);
+    debug_is_clean(&context.to_bytes(&limits).unwrap());
+    let mut small = limits;
+    small.blob = Limit::at_most(4);
+    error_is_clean(&SavedContext::from_bytes(&octets, &small).unwrap_err());
+    error_is_clean(&context.to_bytes(&small).unwrap_err());
+    error_is_clean(&build_context_load(&mut [0u8; 20], &context, &limits).unwrap_err());
+    octets.push(0);
+    error_is_clean(&SavedContext::from_bytes(&octets, &limits).unwrap_err());
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -601,6 +635,7 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("TestResult", "out_data"),   // the manufacturer's self-test diagnostics
     ("NvPublic", "auth_policy"),  // the public area of an NV Index
     ("NvReadPublicResponse", "public_area"), // the same, as received
+    ("PcrDigest", "digest"),      // a measurement to extend or one the TPM computed
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
@@ -627,6 +662,8 @@ const SECRET_HOLDERS: &[&str] = &[
     "UnsealedData",
     "RandomBytes",
     "NvCommand",
+    "PcrCommand",
+    "SavedContext",
 ];
 
 struct Item {
