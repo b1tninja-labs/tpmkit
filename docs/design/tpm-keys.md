@@ -20,6 +20,10 @@ through its `index.json`), which is the same content. Only **Rev 01.38** was rea
 and 185 were not compared; D2 (which revision) is still open, so every fact below is "as of 01.38" and the row
 "confirm cited facts in the chosen revision" is in the matrix.
 
+**Since then (2026-12-25).** D2 selected Rev 01.59 with errata 1.8, and the cited facts were checked against it
+(section 17). Section, table, note and equation numbers below are 01.59's. Where a sentence says "01.38" it records what
+was read on 2026-12-15, and section 17 says what 01.59 changes.
+
 Cited as `P1 §n` (Part 1: Architecture), `P2 §n` (Part 2: Structures), `P3 §n` (Part 3: Commands).
 
 | Ref | What was read | Used in |
@@ -224,7 +228,7 @@ A caller that must find the same key again after a power cycle has three choices
 
 - `persist(key, persistent_handle, auth)` and `evict(persistent_handle, auth)` map to `TPM2_EvictControl` (P3 §28.5). Its
   result keeps the transient handle valid too. A persistent object cannot be flushed, only evicted, and an evicted one
-  is gone at once ("immediate revocation", P3 §28.5 NOTE 4). It fails for an object in the NULL hierarchy, a public-only
+  is gone at once ("immediate revocation", P3 §28.5 NOTE 5). It fails for an object in the NULL hierarchy, a public-only
   object, or one with `stClear` SET on it or an ancestor (`TPM_RC_ATTRIBUTES`).
 - `open_persistent(handle) -> LoadedKey-equivalent + public`: `TPM2_ReadPublic` takes no authorization (P3 §12.4), which
   is how the public key and the Name of a persistent object are learned.
@@ -254,7 +258,7 @@ error, not a silent accept.
   error (P3 §20.2). A restricted signing key requires proof the TPM did the hashing (the `validation` ticket); a general
   unrestricted key takes a NULL ticket with the check-hash tag (P3 §20.2). The default template is unrestricted so
   the API sends the NULL ticket.
-- Authorization role is USER, one session (P3 Table 99, "Auth Index 1, Auth Role USER").
+- Authorization role is USER, one session (P3 Table 106, "Auth Index 1, Auth Role USER").
 - The result is a `TPMT_SIGNATURE` (P2 §11.3.4): a selector plus the algorithm's signature. `tpmkit` returns the components
   of the signature (for ECC the two integers, for RSA the block) and does **not** convert to any encoding another
   standard wants (DER, raw concatenation). Which encoding a consumer needs is the consumer's.
@@ -279,7 +283,7 @@ error, not a silent accept.
 the digest of the selected registers, using the hash in the selected scheme (NULL scheme or NULL hash is
 `TPM_RC_SCHEME`), and **does not return the register values** (P3 §18.4 NOTE 4). With a NULL signing handle the
 attestation structure is returned and the signature is the NULL signature (P3 §18.4 NOTE 2). The structure
-(`TPMS_ATTEST`, P2 §10.12.8; `TPM2B_ATTEST`, P2 Table 123, per the existing log), the checks a verifier makes, and
+(`TPMS_ATTEST`, P2 §10.12.12; `TPM2B_ATTEST`, P2 Table 133, per the existing log), the checks a verifier makes, and
 `TPM2_Certify` (a statement about a *key*, P3 §18.2) are unread: the existing Attestation row stays `[open]` and this
 design adds one row for certifying a created key (`unread`). Quote is a direct `tpmkit` tool and is **not** part of any
 interface to another project (steer, `shared-signing-interface.md` §6.5).
@@ -444,7 +448,7 @@ Findings from reading `piv-applet.md` against this API (changes the card side ma
 
 ### 8.3 PIN to authorization, retry counters and lockout
 
-What TCG text says (all P1, 01.38), so the card side can design against facts:
+What TCG text says (all P1, read in 01.38 and unchanged in 01.59 apart from section 17), so the card side can design against facts:
 
 - A key's authorization value is DA-protected unless the key's `noDA` is SET (P1 §19.8.1, P2 Table 31). Every use of a
   DA-protected authValue (password, HMAC, or bound-session key) that fails with `TPM_RC_AUTH_FAIL` increments **one
@@ -540,7 +544,7 @@ Invariants 2 and 7: a row is `[ok]` only with a test that would fail on regressi
 | Q8 | load and context after a seed change; transient slot rules | P1 §29, §30 |
 | Q9 | certify a created key; the standard attestation structure | P3 §18.2, P1 §31.2, P2 §10.12 |
 | Q10 | whether an application may use the storage hierarchy and with what authorization on a given platform; algorithm minimums | PC Client Platform TPM Profile (not imported), platform policy |
-| Q11 | the same facts in the revision D2 selects | P1/P2/P3 of 01.83 or 185 against 01.38, plus errata (1.16, v3, errata 1) |
+| Q11 | the same facts in the revision D2 selects: **done 2026-12-25, section 17** | P1/P2/P3 of 01.59 against 01.38, plus errata 1.8 |
 | Q12 | which curves require which scheme and KDF | Algorithm Registry Table 3, P2 §6.4 |
 
 ## 11. Owner decisions (new or sharpened)
@@ -566,14 +570,14 @@ against the PDF before it is encoded**, and no numeric value is copied into this
 | Q | Result (Rev 01.38 unless stated) | Effect on this design |
 |---|---|---|
 | Q1 | A response code is either format-zero or format-one; format-one embeds a parameter, handle or session number; the table gives each named code as a base plus an offset (P2 §6.6.2, §6.6.3). The row-to-value pairing of Table 16 was reconstructed from interleaved columns and `BINDING` was not matched with confidence | typed error map is writable; values are not hard-coded until checked in the PDF |
-| Q2 | For RSA a key may have sign and decrypt both SET if `restricted` is CLEAR and the scheme is NULL (P2 §12.2.3.5 Table 186); sign shall not be set when decrypt and restricted are both set (P2 §8.3.3). ECC is not settled by Part 2. **Version 185 deprecates keys with both sign and decrypt** (P2 and P3 text) | **change 4.2 default: separate keys for signing and for decryption/agreement.** The "raw private-key operation on a padded block" of 4.8 then needs a decrypt key, not the signing key; whether a card key can be split is a card-side question (8.2 item 2) |
+| Q2 | For RSA a key may have sign and decrypt both SET if `restricted` is CLEAR and the scheme is NULL (P2 §12.2.3.5 Table 196); sign shall not be set when decrypt and restricted are both set (P2 §8.3.3). ECC is not settled by Part 2. **Version 185 deprecates keys with both sign and decrypt** (P2 and P3 text) | **change 4.2 default: separate keys for signing and for decryption/agreement.** The "raw private-key operation on a padded block" of 4.8 then needs a decrypt key, not the signing key; whether a card key can be split is a card-side question (8.2 item 2) |
 | Q3 | Maximum RSA and ECC buffer sizes, the RSA key-size list and the curve list are symbols the TPM defines for itself and Part 2 never gives a value; the reference values are in Part 4 (unread) (P2 §11.2.4.5 note and the symbols). Bounds given: label buffer, symmetric data | the capacity constants of 2.2 come from the capability query at run time, with a compile-time ceiling chosen from Part 4 once read |
-| Q4 | Command and response parameter hashes (P1 eq. 16, 17); the authorization HMAC (eq. 18) with variants for bound and unbound sessions; the session key is `KDFa` over authValue concatenated with the salt with the nonces; XOR obfuscation and CFB parameter encryption derive from `KDFa` with their own labels; KDFa is named as SP 800-108 counter mode with HMAC as the PRF (P1 §11.4.9); ECDH salting uses a second KDF from SP 800-56A. **No worked vector in the text.** Unstated or ambiguous: the NUL separator in labels, trailing-zero handling of the authValue inside the session-key KDF, which authValue is used for bound or multi-handle commands, CFB segment size | D4's provider needs: hash, HMAC, KDFa (SP 800-108 counter mode), a CFB cipher, RNG, and for salting RSA-OAEP or ECDH with KDFe. HMAC session vectors are constructed or simulator-captured (section 9 items 1 and 4); the five ambiguities are decided by a simulator test, not by reading |
+| Q4 | Command and response parameter hashes (P1 eq. 15, 16); the authorization HMAC (eq. 17) with variants for bound and unbound sessions; the session key is `KDFa` over authValue concatenated with the salt with the nonces; XOR obfuscation and CFB parameter encryption derive from `KDFa` with their own labels; KDFa is named as SP 800-108 counter mode with HMAC as the PRF (P1 §11.4.10); ECDH salting uses a second KDF from SP 800-56A. **No worked vector in the text.** Unstated or ambiguous: the NUL separator in labels, trailing-zero handling of the authValue inside the session-key KDF, which authValue is used for bound or multi-handle commands, CFB segment size | D4's provider needs: hash, HMAC, KDFa (SP 800-108 counter mode), a CFB cipher, RNG, and for salting RSA-OAEP or ECDH with KDFe. HMAC session vectors are constructed or simulator-captured (section 9 items 1 and 4); the five ambiguities are decided by a simulator test, not by reading |
 | Q5, Q6 | A PIN Fail index (NV type PIN Fail, `noDA` SET, `pinCount` then `pinLimit`) defined with owner authorization; first write by owner or the index's policy, never the PIN; the index's Name changes after the first write so it must be re-read; the key's policy digest is computed offline by extending with PolicySecret over that Name and then PolicyCommandCode; the key is created with `userWithAuth` CLEAR; use is policy session, PolicySecret with the PIN, PolicyCommandCode, then the key command. A trial PolicySecret still checks the PIN. Wrong PIN raises `pinCount` and leaves the global counter alone; the prose does not say which of the two authorization-failure codes comes back (reference code: BAD_AUTH). At the limit the prose says only that authorization fails (reference code: an "unavailable" code). Errata (r138 §2.34) recommend owner-read, policy-write indexes and warn that reference code before a later fix changed `pinCount` on policy-authorized access | **option C of 8.3 is workable on paper.** Gate row stays `[open]`; it needs a simulator test because the prose leaves the codes unstated and the errata say reference behaviour was wrong in places. Command-code values are not taken from this extraction: the Part 2 table is damaged in it and disagrees with Part 4 comments for several commands |
 | Q7 | `TPM2_CreateLoaded` creates and loads in one command, the object kind decided by the parent; for primary and derived objects it returns no private part and no creation data. **Deprecated in Version 185** | do not build on it; `create` + `load` stays the documented path |
 | Q8 | An ordinary object's private area is protected under the parent's seed; a storage-seed change invalidates storage-hierarchy objects; saved contexts stop loading because their proof changes (P1 §26, §30). Only two loaded objects of any type are required (P1 §41.3); the TPM reports its own minimum; a full TPM returns an object-memory or memory error; import, persistent-object use and a hash start can take a slot incidentally (P1 §30.7) | confirms 4.4 and 7; the adapter must not assume more than two loaded keys and must flush after each use |
 | Q9 | A certify result is an attestation structure plus a signature: magic, type, qualified signer, the caller's extra data, clock info, firmware version, and the attested name and qualified name. A verifier checks the signature, magic and type, the nonce, and the name against the public area it holds, and the qualified-name chain and signer trust. Storage-hierarchy keys obfuscate counters. **Conflict between texts:** P3 §18.2 says a public-only object cannot be certified, P1 §29.4 says an external object loaded with both parts can | row stays `[open]`, conflict recorded |
-| Q11 | Facts that hold, renumbered (Version 185 Part 1 is renumbered by three from old §10 on): password truncation, 16-octet nonce, HMAC equation, nonce binding, roles, `userWithAuth`, DA rules and the two authorization-failure codes, handles, proofs, Create, Load, ReadPublic, ECDH_ZGen, CreatePrimary, FlushContext. **Changed:** `TPM2_Sign` is deprecated in Version 185 in favour of `TPM2_SignDigest`, and a key with the x509 sign attribute cannot use it (from 01.83); `TPM2_CreateLoaded` deprecated; `TPM2_EvictControl` in 185 can persist a public-only object, and 01.83 adds firmware-limited hierarchies as a failure case; `TPM2_Quote` with a NULL signing handle no longer may return `TPM_RC_SCHEME` in 185; new `TPMA_OBJECT` bits (firmware-limited, SVN-limited, x509 sign); the authValue size cap and "the TPM does not enforce this" wording are new; a bound session whose bind entity is DA-protected is itself subject to DA (01.83); `StartAuthSession` gives `TPM_RC_VALUE` for a scheme other than OAEP or NULL and 185 deprecates an unrestricted salt key; RSA decrypt with a NULL key scheme plus a non-NULL call scheme is deprecated in 185 | D2 must name the revision before any of this is encoded. **`sign` in 4.7 must be revision-aware** (`TPM2_Sign` or `TPM2_SignDigest` per the TPM's revision, discovered through the capability query), and the no-padding raw RSA path of 4.8 depends on a decrypt key whose scheme is NULL with the call scheme NULL, which 185 does not deprecate as read |
+| Q11 | Facts that hold, renumbered (Version 185 Part 1 is renumbered by three from old §10 on): password truncation, 16-octet nonce, HMAC equation, nonce binding, roles, `userWithAuth`, DA rules and the two authorization-failure codes, handles, proofs, Create, Load, ReadPublic, ECDH_ZGen, CreatePrimary, FlushContext. **Changed:** `TPM2_Sign` is deprecated in Version 185 in favour of `TPM2_SignDigest`, and a key with the x509 sign attribute cannot use it (the attribute and the rule are already in 01.59, section 17); `TPM2_CreateLoaded` deprecated; `TPM2_EvictControl` in 185 can persist a public-only object, and 01.83 adds firmware-limited hierarchies as a failure case; `TPM2_Quote` with a NULL signing handle no longer may return `TPM_RC_SCHEME` in 185; new `TPMA_OBJECT` bits (firmware-limited and SVN-limited; x509 sign is already in 01.59). Not new, although this row first said so: the authValue size cap with its "the TPM does not enforce this" note, and the rule that a session bound to a DA-protected entity is subject to DA, are both in 01.38; `StartAuthSession` giving `TPM_RC_VALUE` for a scheme other than OAEP or NULL is already in 01.59. 185 deprecates an unrestricted salt key; RSA decrypt with a NULL key scheme plus a non-NULL call scheme is deprecated in 185 | D2 must name the revision before any of this is encoded. **`sign` in 4.7 must be revision-aware** (`TPM2_Sign` or `TPM2_SignDigest` per the TPM's revision, discovered through the capability query), and the no-padding raw RSA path of 4.8 depends on a decrypt key whose scheme is NULL with the call scheme NULL, which 185 does not deprecate as read |
 
 Corrections to earlier sections: the "emulate a smartcard" note is in P1 §37.2.7, not §37.2.6.6; the `noDA`
 requirement for a PIN Fail index (P1 §37.2.6.6, the TPM returns a failure if it is CLEAR) holds in the sections read.
@@ -591,8 +595,8 @@ extraction, checked here against PDF glyph positions where stated, never against
   signature, scheme and ECC-point structures named in notes A and B, **match the PDF** in Rev 01.38; Rev 01.83 is
   identical and Version 185 keeps the order. The extraction misreads some rows even with `-layout`, so any value is read
   from glyph coordinates, not from the dump. Version 185 changes the union used for RSA scheme details and adds EdDSA and
-  ML-DSA members. **Later revisions add `TPMA_OBJECT` bits (firmware-limited, SVN-limited, x509 sign) and new response
-  codes**, so a reserved-bit mask or an error table built from 01.38 would wrongly reject objects or misclassify codes
+  ML-DSA members. **Later revisions add `TPMA_OBJECT` bits (x509 sign in 01.59; firmware-limited and SVN-limited after it) and new
+  response codes**, so a reserved-bit mask or an error table built from 01.38 would wrongly reject objects or misclassify codes
   from a later TPM. Consequence for the design: attribute and error decoding are revision-parameterised (D2), and
   unknown bits and codes are carried as data, never refused.
 - **Size constants (H).** Part 4's `Implementation.h` values are one vendor build, not requirements; Part 2 requires
@@ -738,7 +742,7 @@ fetcher, so **their facts are UNVERIFIED until re-read on the raw page or a loca
   response-code corrections; attribute-check and seed-value-size corrections; and in 185 a no-result error and a
   hash rule for schemes without a hash. Errata 1.16 supersedes Part 1 Annex C.5 for derived keys. The printed dates of
   errata 1.16 and v3 are August 2026. **Every cited fact of sections 4 to 8 is to be re-checked against this table
-  before its row is `[ok]`.**
+  before its row is `[ok]`.** (The baseline is now 01.59, whose errata document is 1.8: section 17.)
 - **Part 1 read (S).** The duplication wrapper equations, the sign/decrypt/restricted combination table (Table 24), the
   whole of policy mechanics (PolicyPCR with its update counter, tickets and timeouts, trial sessions), and context
   management (saved-context structure, context HMAC and encryption, the context-gap rule, eviction, incidental use of an
@@ -766,3 +770,80 @@ fetcher, so **their facts are UNVERIFIED until re-read on the raw page or a loca
   must: write one command, read in a loop, map errno values, offer no cancel, drop its handle cache on any error, and
   respect the slot limit. Buffer-size constants and signal behaviour are unverified.
 
+## 17. Checked against Rev 01.59 (2026-12-25)
+
+D2 selects Rev 01.59 with errata 1.8. The cited clauses of Parts 1 to 3 were compared between Rev 01.38 and 01.59 by
+their text (`pdftotext -raw`, clauses located through the PDF outline, and a sentence and word difference per clause).
+No page was rendered to an image, so this does not verify table layouts beyond what the text layer shows. Algorithm
+Registry and PTP facts do not depend on the Library revision and were not re-read. Paraphrase only.
+
+### 17.1 Numbering that moved
+
+| Cited | Rev 01.38 | Rev 01.59 |
+|---|---|---|
+| Key derivation functions | P1 §11.4.9 | P1 §11.4.10 (KDFa §11.4.10.2, KDFe §11.4.10.3); 11.4.9 is now key generation |
+| Command and response parameter hash, authorization HMAC | P1 eq. 16, 17, 18 | eq. 15, 16, 17 |
+| Unbound, bound, salted and salted-and-bound session equations | P1 eq. 20 to 28 | eq. 19 to 27 |
+| Qualified Name | P1 eq. 49 | eq. 48 |
+| `TPMS_ATTEST`, `TPM2B_ATTEST` | P2 §10.12.8, Table 123 | P2 §10.12.12, Table 133 |
+| RSA parameters | P2 Table 186 | Table 196 |
+| `TPM2_Sign` command table | P3 Table 99 | Table 106 |
+| EvictControl note on immediate revocation | P3 §28.5 NOTE 4 | NOTE 5 |
+
+Every other clause number cited here, and Tables 9, 11 to 13 and 22 to 30 of Part 1 and Tables 13 to 16, 31 and 32 of
+Part 2, are unchanged.
+
+### 17.2 Differences in what this design relies on
+
+- **`TPMA_OBJECT` has a new bit, x509sign** (P2 §8.3.3.13), and `TPM2_Sign` refuses a key that has it with
+  `TPM_RC_ATTRIBUTES` (P3 §20.2). Sections 12 and 13 attributed this to later revisions; it applies to the baseline. So
+  `sign` (4.7) must report that refusal, and attribute decoding must know the bit.
+- **`TPM2_StartAuthSession`** (P3 §11.1): a key scheme that is neither OAEP nor NULL is `TPM_RC_VALUE` (01.38 text:
+  `TPM_RC_SCHEME`), and a salt key without `decrypt` is `TPM_RC_ATTRIBUTES`.
+- **Parameter encryption** (P1 §21.1): a new note says a policy session used for it includes the authValue in the
+  session value even when the policy has no `TPM2_PolicyAuthValue`. This bears on section 5 when encryption is built.
+- **Bound sessions** (P1 §19.6.10): which HMAC key an HMAC session and a policy session use against the bound entity is
+  now spelled out. This settles part of the "which authValue for bound commands" ambiguity of section 12 Q4; the
+  multi-handle part was not re-checked.
+- **Salted sessions** (P1 §19.6.1): a new note covers using an EK as the salt key.
+- **Labels** (P1 §11.4.10.2, P3 §14.3): the KDF and RSA-decrypt label text on the terminating zero octet is the errata
+  1.16 wording folded in. It addresses the NUL ambiguity of section 12 Q4.
+- **Timeouts** are their own type of at most eight octets (P2 §10.4.10); saved-context handles have their own type
+  (P2 §9.12, §14.5). Both were errata items.
+- **RSA private area** (P2 §11.2.4.7): the maximum may now be five halves of the key size for keys under a fixed-TPM
+  parent (added in 01.53), so a `KeyBlob` buffer (4.3, 8.2) sized from 01.38 would be too small. See decision note D11.
+- **Sensitive area** (P2 §12.3.2.4): `seedValue` has stated size rules.
+- **Dictionary attack** (P1 §19.8.2, §19.8.6): self-healing across power loss is described, and a second
+  non-orderly-shutdown implementation is allowed (errata 1.8 item 2.2 says the reference code is still wrong after
+  `TPM2_Shutdown`). `TPM2_DictionaryAttackParameters` no longer says it zeroes `failedTries` (P3 §25.3), and Part 3
+  §25.1 now names `TPM_RC_LOCKOUT`.
+- **NV PIN** (P1 §37.2.6.6): an orderly PIN index keeps its data only across `TPM2_Shutdown(STATE)`, and `WRITTEN` is
+  CLEAR after a TPM Reset. The 01.59 reference code updates `pinCount` only for authValue use, so the errata 1.16 item
+  2.34 defect (section 12 Q5/Q6) is fixed there; other TPMs may still have it.
+- **Primary objects** (P1 §23.7): 01.59 states that a primary object's sensitive area is not returned by `CreatePrimary` or
+  `CreateLoaded`, which is what 4.3 already says.
+- **Create** (P3 §12.1, §12.9): new notes, including the error cases older reference code did not check; NOTE 4, which
+  4.2 cites, is unchanged.
+- **FlushContext** (P3 §28.4): for a session handle the upper octet is ignored.
+- **GetCapability** (P3 §30.2): adds the ACT capability, renames the curve capability and adds rules for PCR selection.
+- **Sessions attributes** (P2 §8.4): reorganised text, no change found in what 2.1 relies on.
+
+Checked and unchanged in substance: password authorization and trailing zeros (P1 §19.4), nonces and nonce binding
+(§19.6.3), authValue size and conversion (§19.6.4), Load, ReadPublic, RSA_Decrypt's and ECDH_ZGen's key rules,
+Quote and its four notes, Sign's notes, CreatePrimary and its seed-change note, EvictControl, Certify (P3 §18.2,
+and the P1 §29.4 tension of section 13), the ECC curve table and the response-code text.
+
+### 17.3 Errata 1.8 items that touch this design
+
+The errata document for 01.59 is version 1.8 (August 2026). Items relevant here, by its numbering: 2.2 (the
+reference code's failure count after a non-orderly shutdown), 2.8 (attribute checks when certifying or activating a
+sequence object), 2.9 and 2.10 (the identity label and OAEP timing), 2.11 (object flush), 3.1.1 (NV lock), 3.2.1
+(`TPM2_CreateLoaded` derived objects: the same key from different templates) and 3.3.2 (the reference code always
+returns `TPM_RC_SCHEME` from `TPM2_Quote` with a NULL signing handle, so 4.9's NULL-signature path cannot be relied on).
+
+### 17.4 Not confirmed
+
+Table layouts were not checked on rendered pages. The errata 1.16 items on anonymous certify (2.26) and on attribute
+checks (2.2, 2.3) were not traced into 01.59's reference code. The list of Part 1 contradictions (section 15, note Q) and
+the facts that section 14 takes from clauses this document does not number were not re-checked. The shared notes of the
+fan-outs were not re-read.

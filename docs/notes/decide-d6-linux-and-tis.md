@@ -188,3 +188,12 @@ for the pre-OS environment):
 For `tpmkit-tpmrm`: the `[read]` list in A.1 to A.3 is enough to write the transport and its test plan. The slot-release
 question (A.3, flush-context on a virtual handle) and the bus-driver errnos need one run against a real or swtpm
 `/dev/tpmrm0` before the row can be `[ok]`; a test on swtpm is not a result about hardware (invariant 7).
+
+## Checked against Rev 01.59 (2026-12-25)
+
+D2 has since selected Rev 01.59 with errata 1.8. The text above is left as written. This note quotes no Rev 01.38
+number. Its Library statement, that the handle given to flush-context is a command parameter and not a handle-area
+entry (cited there from the 01.83 Part 3 code), holds in the 01.59 command clause too (P3 28.4, note on `flushHandle`),
+so the open question about the kernel's handle mapping stands unchanged. 01.59 P3 28.4 also says the upper octet of a
+session handle is ignored when a session is flushed. The minimum of two loaded transient objects is unchanged (P1 41.3).
+Kernel and PTP facts do not depend on the Library revision and were not re-read.

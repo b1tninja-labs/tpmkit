@@ -230,3 +230,47 @@ Risks and unverified items.
 - The 3968-octet CRB figure is a transport limit, not a protocol one; a TIS or other transport may differ, so the
   ceiling belongs to the profile and the transport crate checks its own limit separately.
 - Page numbers are printed numbers; the PTP 6.5.1.7 page is from a footer, not an image.
+
+## Checked against Rev 01.59 (2026-12-25)
+
+D2 has since selected Rev 01.59 with errata 1.8. The text above is left as written; where it names Rev 01.38 as the
+baseline ("Classical sizes come from Rev 01.38", profile `Classical138`), read 01.59. Checked in the text layer of the
+pinned PDFs; no page was rendered.
+
+**Reference-build constants** (01.59 Part 4 code, Annex A.2, default switches):
+
+| Constant | 01.38 | 01.59 |
+|---|---|---|
+| RSA key sizes on | 1024, 2048 | 1024, 2048 (3072 and 4096 are switches, off), so `MAX_RSA_KEY_BYTES` is 256 |
+| Curves on | P256, P384, BN_P256 | the same, so `MAX_ECC_KEY_BYTES` is 48 |
+| Largest digest | 48 | 48 (SHA-1, SHA-256, SHA-384 on; SHA-512, SM3 off) |
+| Command, response | 4096, 4096 | 4096, 4096 |
+| `MAX_DIGEST_BUFFER`, NV buffer, capability buffer | 1024 each | 1024 each |
+| `MAX_NV_INDEX_SIZE` | 2048 | 2048 |
+| `MAX_CONTEXT_SIZE` | 2474 | 1264 |
+| `MAX_SYM_DATA`, algorithm list, active sessions | 128, 64, 64 | 128, 64, 64 |
+| `RSA_PRIVATE_SIZE` (and `PRIVATE_VENDOR_SPECIFIC_BYTES`) | n/a | five halves of the key size: 640 for 2048 |
+
+PTP's RSA 3072 requirement is still not met by the default build. Part 2 now says `MAX_SYM_DATA` "should" be 128
+(01.38: "shall").
+
+**Table numbers** used in section 3, 01.38 to 01.59: 72 to 79, 73 to 80, 75-77 to 82-84, 79 to 86, 80 to 87, 131 to
+141, 137 to 147, 142 to 152, 155 and 156 to 165 and 166, 164 to 174, 166 to 176, 167 to 177, 168 to 178, 174 to 184,
+176 to 186, 178 and 179 to 188 and 189, 180 to 190, 183 to 193, 186 to 196, 187 to 197, 190 and 191 to 200 and 201.
+Printed pages move (for example P2 10.4.1 is p96, P1 41.2 to 41.3 p239); clause numbers and equation (8) do not.
+
+**Sizes that change.** One rule used in section 3 changes: `TPM2B_PRIVATE_KEY_RSA` is no longer at most K / 2. 01.59
+(P2 11.2.4.7, added in 01.53) lets a TPM use (K * 5) / 2 for keys with a fixed-TPM parent. So the sentence in section
+8.6 that RSA sizes are unchanged in later revisions is wrong, and the private area of profile A grows from 256 to as
+much as 1280 octets. Redoing the two affected rows of section 6 with the larger form (**[inferred]**, an upper bound):
+
+| Message | A, as written | A, with 5K / 2 |
+|---|---|---|
+| `TPM2_Create` response, three sessions | 1924 | 2948 |
+| `TPM2_LoadExternal`, largest public and an RSA private area | 1014 | 2038 |
+
+The largest profile-A message becomes 2948 octets. The proposed ceilings (4096 for A, 3968 for `PtpMin`) still hold,
+but any fixed-capacity `TPM2B_PRIVATE` or key-blob type must be sized from the larger form. `TPM2B_TIMEOUT` is now its
+own type of at most 8 octets. The other size rules of section 3 are unchanged. No ceiling in section 7 needs a new value
+on this check; `TPM2B_PRIVATE` has no row there and should get one. Post-quantum and PTP figures (sections 4 and 5) do
+not come from 01.59 and were not re-read.

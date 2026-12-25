@@ -247,3 +247,28 @@ confirmed for libtpms 0.10.0 (rev 183) only.
   L1 and P1 on every candidate before adoption and keep the captured codes labelled *captured, simulator*. Risk shared by
   all of A, B, C: they are one lineage of the TCG source, so a fault in that source is invisible to tests that compare
   them; the only independent oracles are the PDFs and a hardware TPM, which D7 keeps out of default CI.
+
+## Checked against Rev 01.59 (2026-12-25)
+
+D2 has since selected Rev 01.59 with errata 1.8. The text above is left as written. Checked by text comparison, no page
+images.
+
+Numbers and clauses. P1 13.7, 19.8, 37.2.6.6 and 37.2.8 and P3 25.1 to 25.3 keep their numbers (page numbers differ).
+`TPMS_NV_PIN_COUNTER_PARAMETERS` is Part 2 Table 213 (01.38: Table 203; 01.59 Table 203 is another structure). P2 13.3
+and 13.4 are unchanged, and the four response code values quoted in section 5 are the same.
+
+What changes in the lockout and PIN tests:
+
+- Point (d) is no longer a revision difference. 01.59 P3 25.3 no longer says that `DictionaryAttackParameters` zeroes
+  `failedTries`, so L1 step 8 asserts the baseline text.
+- Point (e) is resolved: 01.59 P3 25.1 says `TPM_RC_LOCKOUT`.
+- Point (f), a zero `newRecoveryTime` disabling DA, is unchanged.
+- P1 step 7: the 01.59 reference code (Part 4) updates `pinCount` only for authValue use, so the errata 2.34 defect is
+  not in the baseline code. A candidate built from older code may still show it. The index attributes that errata 1.16
+  recommends (P1 step 2) were not found added to the 01.59 text of P1 37.2.8.
+- 01.59 P1 37.2.6.6 adds that an orderly PIN index keeps its data only across `TPM2_Shutdown(STATE)`, and P1 19.8.6
+  allows a second non-orderly-shutdown behaviour; errata 1.8 item 2.2 says the reference code still counts wrongly after
+  `TPM2_Shutdown`. A power-cycle test (L1 step 11) should allow for both.
+
+The simulators of sections 1 to 3 implement revisions later than the baseline (1.83 and 184), so a capture from one is
+evidence about that revision, not about 01.59 alone.
