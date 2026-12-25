@@ -530,7 +530,6 @@ pub enum Bind<'a> {
 }
 
 /// The salt of a new session. Producing the pair is the caller's business (RSA-OAEP or ECDH, not in this slice).
-#[derive(Debug)]
 pub enum Salt<'a> {
     /// `TPM_RH_NULL` as `tpmKey`, an Empty Buffer as `encryptedSalt`.
     None,
@@ -543,6 +542,25 @@ pub enum Salt<'a> {
         /// The `encryptedSalt` octets (the `TPM2B_ENCRYPTED_SECRET` buffer).
         encrypted: &'a [u8],
     },
+}
+
+/// Prints lengths only: `salt` is secret.
+impl fmt::Debug for Salt<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::Supplied {
+                key,
+                salt,
+                encrypted,
+            } => f
+                .debug_struct("Supplied")
+                .field("key", key)
+                .field("salt", &format_args!("<redacted, len {}>", salt.len()))
+                .field("encrypted_len", &encrypted.len())
+                .finish(),
+        }
+    }
 }
 
 /// What `TPM2_StartAuthSession` is asked for. The `symmetric` parameter is always `TPM_ALG_NULL` here.
@@ -781,7 +799,7 @@ pub enum AuthTarget {
 }
 
 /// The command a session is asked to authorize.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct CommandParts<'a> {
     /// The command code.
     pub code: CommandCode,
@@ -789,6 +807,17 @@ pub struct CommandParts<'a> {
     pub names: &'a [Name],
     /// The marshalled command parameters as they go on the wire.
     pub parameters: &'a [u8],
+}
+
+/// Prints the parameter length only: the parameter area is where a new authValue or a sensitive-create structure goes.
+impl fmt::Debug for CommandParts<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandParts")
+            .field("code", &self.code)
+            .field("names", &self.names)
+            .field("parameters_len", &self.parameters.len())
+            .finish()
+    }
 }
 
 /// One use of a session to authorize a command.

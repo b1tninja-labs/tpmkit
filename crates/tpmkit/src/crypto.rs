@@ -395,7 +395,7 @@ pub fn kdfe<C: Crypto + ?Sized>(
 #[derive(Clone, Copy)]
 pub struct SessionKdf<'a> {
     /// The hash for the KDFa. The notes record the session's hash as the value to use, and that the TPM reference code never
-    /// reads the hash selector the XOR `TPMT_SYM_DEF` carries in its `keyBits` slot; **unresolved** whether the two can
+    /// reads the hash selector the XOR `TPMT_SYM_DEF` carries in its `keyBits` position; **unresolved** whether the two can
     /// differ, so the caller states which it means.
     pub hash: Alg,
     /// `sessionKey || authValue` if the session also authorizes this command, else `sessionKey` (Part 1 21.1). The caller
