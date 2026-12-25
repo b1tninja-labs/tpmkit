@@ -15,6 +15,7 @@ use tpmkit::crypto::{Crypto, CryptoError, LABEL_ATH, SessionKdf, cfb_encrypt};
 use tpmkit::framing::{parse_command, parse_response};
 use tpmkit::handles::{Handle, Name, PolicySessionHandle};
 use tpmkit::marshal::{Limit, Reader, Writer};
+use tpmkit::operate::{EcdhRequest, OperateLimits, RsaDecryptRequest};
 use tpmkit::policy::build_policy_password;
 use tpmkit::secret::{Secret, SecretBytes};
 use tpmkit::session::{
@@ -382,6 +383,27 @@ fn parameter_encryption_inputs_are_never_shown() {
     error_is_clean(&cfb_encrypt(&TestCrypto::new(), &kdf, 1, 128, &mut data).unwrap_err());
 }
 
+#[test]
+fn decrypt_and_agree_outputs_are_never_shown() {
+    let limits = OperateLimits {
+        command: CommandLimits::unbounded(),
+        structs: StructLimits::unbounded(),
+        data: Limit::at_most(66),
+    };
+    let mut sized = 32u16.to_be_bytes().to_vec();
+    sized.extend_from_slice(CANARY);
+    let plaintext = RsaDecryptRequest::parse_parameters(&sized, &limits).unwrap();
+    assert_eq!(plaintext.expose(), CANARY);
+    debug_is_clean(&plaintext);
+
+    let mut point = 68u16.to_be_bytes().to_vec();
+    point.extend_from_slice(&sized);
+    point.extend_from_slice(&sized);
+    let shared = EcdhRequest::parse_parameters(&point, &limits).unwrap();
+    assert_eq!(shared.x.expose(), CANARY);
+    debug_is_clean(&shared);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -398,6 +420,16 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("Public", "auth_policy"),
     ("RsaSignature", "sig"),
     ("EccSignature", "r, s"),
+    ("Attestation", "signed"), // what the signature covers, checked by any verifier
+    ("Attested", "digest, body"), // fields of the signed attestation
+    ("Attest", "extra_data"),  // the caller's nonce, echoed back
+    ("QuoteExpectation", "qualifying_data, pcr_values"), // a nonce and PCR values
+    ("CertifyExpectation", "qualifying_data, public_area"), // a nonce and a public area
+    ("HashCheckTicket", "digest"), // a ticket the TPM hands out in a response
+    ("SignRequest", "digest"), // the digest to sign, not a key or authValue
+    ("VerifiedTicket", "digest"), // a ticket the TPM hands out in a response
+    ("VerifyRequest", "digest"), // the digest whose signature is checked
+    ("RsaDecryptRequest", "cipher_text, label"), // ciphertext and the OAEP label, both sent as parameters
 ];
 
 /// Types with a secret-typed field, each of which a canary test above must render.
@@ -406,6 +438,8 @@ const SECRET_HOLDERS: &[&str] = &[
     "SecretBytes",
     "AuthValue",
     "PasswordAuthorization",
+    "Plaintext",
+    "SharedPoint",
     "SensitiveCreate",
     "Bind",
     "SessionStart",
