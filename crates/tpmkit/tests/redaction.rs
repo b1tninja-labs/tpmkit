@@ -1,6 +1,28 @@
 //! Row "Secrets are redacted": `Debug` and `Display` never show content; wiping zeroes it.
 
+#![allow(clippy::many_single_char_names, clippy::format_collect)]
+
+mod support;
+
+use support::TestCrypto;
+use tpmkit::auth::{
+    AuthValue, PasswordAuthorization, PasswordCommand, exchange_with_password,
+    write_authorization_area,
+};
+use tpmkit::commands::CommandLimits;
+use tpmkit::constants::{Alg, CommandCode, SessionType};
+use tpmkit::crypto::{Crypto, CryptoError, LABEL_ATH, SessionKdf, cfb_encrypt};
+use tpmkit::framing::{parse_command, parse_response};
+use tpmkit::handles::{Handle, Name, PolicySessionHandle};
+use tpmkit::marshal::{Limit, Reader, Writer};
+use tpmkit::policy::build_policy_password;
 use tpmkit::secret::{Secret, SecretBytes};
+use tpmkit::session::{
+    AuthTarget, AuthTrim, Bind, CommandParts, EmptyKeyHmac, Salt, SessionAttributes, SessionError,
+    SessionKnobs, SessionStart, StartParameters, Use,
+};
+use tpmkit::structs::{SensitiveCreate, StructLimits};
+use tpmkit::transport::ScriptedTransport;
 
 #[test]
 fn fixed_secret_redacts() {
@@ -44,4 +66,525 @@ fn wipe_zeroes_content() {
     let mut b = SecretBytes::new(vec![5u8; 9]);
     b.wipe();
     assert_eq!(b.expose(), &[0u8; 9]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Canaries: a recognisable secret goes into every type that holds one, and no rendering may show it.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// 32 printable octets, so that it can stand for an authValue, a salt or a SHA-256 session key.
+const CANARY: &[u8; 32] = b"Zq7#cAnArY-Xw9!kV2@mJ5$hT8%rB3&d";
+
+/// Fail if `text` shows any 4-octet run of the canary, as ASCII, as hex or as a list of numbers (decimal or `0x` hex).
+/// Whitespace and case are ignored, so `{:#?}` output is covered.
+#[track_caller]
+fn assert_clean(text: &str) {
+    if let Some(form) = leak(text) {
+        panic!("canary leaked as {form}: {text}");
+    }
+}
+
+fn squash(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn leak(text: &str) -> Option<&'static str> {
+    let t = squash(text);
+    let join =
+        |w: &[u8], f: fn(&u8) -> String, sep: &str| w.iter().map(f).collect::<Vec<_>>().join(sep);
+    for w in CANARY.windows(4) {
+        let forms = [
+            ("ASCII", squash(core::str::from_utf8(w).unwrap())),
+            ("hex", join(w, |b| format!("{b:02x}"), "")),
+            ("decimal list", join(w, u8::to_string, ",")),
+            ("hex list", join(w, |b| format!("{b:x}"), ",")),
+            ("0x list", join(w, |b| format!("0x{b:02x}"), ",")),
+        ];
+        if let Some((name, _)) = forms.iter().find(|(_, f)| t.contains(f.as_str())) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+#[track_caller]
+fn debug_is_clean<T: core::fmt::Debug + ?Sized>(value: &T) {
+    assert_clean(&format!("{value:?}"));
+    assert_clean(&format!("{value:#?}"));
+    assert_clean(&format!("{value:x?}"));
+    assert_clean(&format!("{value:X?}"));
+}
+
+/// An error: `Debug` and `Display` (a `source` is part of the `Debug` of the error that holds it). No `std::error::Error`
+/// bound, so that this runs without the `std` feature.
+#[track_caller]
+fn error_is_clean<E: core::fmt::Debug + core::fmt::Display>(e: &E) {
+    debug_is_clean(e);
+    assert_clean(&format!("{e}"));
+}
+
+#[test]
+fn the_canary_check_catches_every_form() {
+    let shown = String::from_utf8(CANARY.to_vec()).unwrap();
+    let hex: String = CANARY.iter().map(|b| format!("{b:02X}")).collect();
+    for text in [
+        shown,
+        hex,
+        format!("{CANARY:?}"),
+        format!("{CANARY:#?}"),
+        format!("{:x?}", CANARY.to_vec()),
+        format!("{:#04x?}", &CANARY[8..16]),
+    ] {
+        assert!(leak(&text).is_some(), "not caught: {text}");
+    }
+    assert_eq!(leak("SecretBytes(<redacted>, len 32)"), None);
+}
+
+/// [`TestCrypto`], except that the session-key KDF (label `ATH`) returns the canary, so the session key is one.
+struct CanaryKey(TestCrypto);
+
+impl Crypto for CanaryKey {
+    fn digest_size(&self, alg: Alg) -> Result<usize, CryptoError> {
+        self.0.digest_size(alg)
+    }
+    fn hash(&self, alg: Alg, parts: &[&[u8]], out: &mut [u8]) -> Result<(), CryptoError> {
+        self.0.hash(alg, parts, out)
+    }
+    fn hmac(
+        &self,
+        alg: Alg,
+        key: &[u8],
+        parts: &[&[u8]],
+        out: &mut [u8],
+    ) -> Result<(), CryptoError> {
+        if parts.contains(&LABEL_ATH) {
+            out.copy_from_slice(&CANARY[..out.len()]);
+            return Ok(());
+        }
+        self.0.hmac(alg, key, parts, out)
+    }
+    fn aes_encrypt_block(&self, key: &[u8], block: &mut [u8; 16]) -> Result<(), CryptoError> {
+        self.0.aes_encrypt_block(key, block)
+    }
+    fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
+        self.0.random(out)
+    }
+}
+
+fn canary_auth() -> AuthValue {
+    AuthValue::from_raw(CANARY.as_slice())
+}
+
+/// A reply that does not frame: a header declaring the wrong size, then the canary. (The header's own size and code
+/// fields are printed in errors, so the canary goes after them.)
+fn garbled_reply() -> Vec<u8> {
+    let mut r = vec![0x80, 0x01, 0, 0, 0x03, 0xE7, 0, 0, 0, 0];
+    r.extend_from_slice(CANARY);
+    r
+}
+
+/// A success response to `TPM2_StartAuthSession`: an HMAC session handle and a 32-octet `nonceTPM`.
+fn start_response() -> Vec<u8> {
+    let mut r = vec![0x80, 0x01, 0, 0, 0, 48, 0, 0, 0, 0, 0x02, 0, 0, 1, 0, 32];
+    r.extend_from_slice(&[0xA5; 32]);
+    r
+}
+
+#[test]
+fn authorization_values_are_never_shown() {
+    let auth = canary_auth();
+    let password = PasswordAuthorization::new(&auth);
+    let sessions = [password];
+    let limits = CommandLimits::unbounded();
+    let command = PasswordCommand {
+        code: CommandCode::CREATE,
+        handles: &[0x8100_0001],
+        sessions: &sessions,
+        parameters: CANARY,
+        response_handles: 0,
+    };
+    debug_is_clean(&auth);
+    debug_is_clean(&password);
+    debug_is_clean(&command);
+    debug_is_clean(&password.block());
+
+    let mut out = [0u8; 256];
+    let n = command.build(&mut out, &limits).unwrap();
+    debug_is_clean(&parse_command(&out[..n], 1, &limits.framing).unwrap());
+    debug_is_clean(&Reader::new(&out[..n]));
+    debug_is_clean(&Writer::new(&mut out));
+
+    error_is_clean(&AuthValue::from_passphrase(CANARY, 4).unwrap_err());
+    error_is_clean(&command.build(&mut [0u8; 20], &limits).unwrap_err());
+    let mut area = [0u8; 256];
+    error_is_clean(&write_authorization_area(&mut area, &sessions, Limit::at_most(4)).unwrap_err());
+
+    let session = PolicySessionHandle::new(0x0300_0001).unwrap();
+    let blocks = [password.block()];
+    error_is_clean(&build_policy_password(&mut [0u8; 20], session, &blocks, &limits).unwrap_err());
+
+    let mut transport = ScriptedTransport::new();
+    // An authorization failure code, an unframeable reply, then nothing scripted.
+    transport.push_reply(vec![0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x09, 0x8E]);
+    transport.push_reply(garbled_reply());
+    for _ in 0..3 {
+        let mut command_buf = [0u8; 256];
+        let mut response = [0u8; 256];
+        let e = exchange_with_password(
+            &mut transport,
+            &mut command_buf,
+            &mut response,
+            &command,
+            &limits,
+        )
+        .unwrap_err();
+        debug_is_clean(&e);
+        assert_clean(&e.to_string());
+    }
+    debug_is_clean(&transport);
+}
+
+#[test]
+fn sensitive_create_is_never_shown() {
+    let s = SensitiveCreate {
+        user_auth: SecretBytes::new(CANARY.to_vec()),
+        data: SecretBytes::new(CANARY.to_vec()),
+    };
+    debug_is_clean(&s);
+    let limits = StructLimits::unbounded();
+    let mut buf = [0u8; 128];
+    let mut w = Writer::new(&mut buf);
+    s.write_tpm2b(&mut w, &limits).unwrap();
+    debug_is_clean(&w);
+    let n = w.position();
+    let mut r = Reader::new(&buf[..n]);
+    debug_is_clean(&r);
+    debug_is_clean(&SensitiveCreate::read_tpm2b(&mut r, &limits).unwrap());
+
+    let mut small = limits;
+    small.auth = Limit::at_most(4);
+    let e = SensitiveCreate::read_tpm2b(&mut Reader::new(&buf[..n]), &small).unwrap_err();
+    error_is_clean(&e);
+    error_is_clean(
+        &s.write(&mut Writer::new(&mut [0u8; 128]), &small)
+            .unwrap_err(),
+    );
+    let e = SensitiveCreate::read_tpm2b(&mut Reader::new(&buf[..n - 1]), &limits).unwrap_err();
+    error_is_clean(&e);
+}
+
+#[test]
+fn session_salt_keys_and_parameters_are_never_shown() {
+    let mut crypto = CanaryKey(TestCrypto::new());
+    let auth = canary_auth();
+    let limits = CommandLimits::unbounded();
+    let knobs = SessionKnobs {
+        kdf_bind_auth: AuthTrim::Strip,
+        empty_key_hmac: EmptyKeyHmac::Compute,
+    };
+    let mut name_octets = vec![0x00, 0x0B];
+    name_octets.extend_from_slice(&[1; 32]);
+    let params = StartParameters {
+        session_type: SessionType::HMAC,
+        auth_hash: Alg::SHA256,
+        bind: Bind::Entity {
+            handle: Handle(0x8100_0001),
+            name: Name::from_bytes(&name_octets).unwrap(),
+            auth_value: &auth,
+        },
+        salt: Salt::Supplied {
+            key: Handle(0x8100_0002),
+            salt: CANARY,
+            encrypted: &[0xEE; 8],
+        },
+    };
+    debug_is_clean(&params);
+    debug_is_clean(&params.bind);
+    debug_is_clean(&params.salt);
+    error_is_clean(&SessionStart::new(&mut crypto, knobs, &params, 4).unwrap_err());
+
+    let start = SessionStart::new(&mut crypto, knobs, &params, 32).unwrap();
+    debug_is_clean(&start);
+    let mut out = [0u8; 256];
+    error_is_clean(&start.build(&mut [0u8; 12], &limits).unwrap_err());
+    start.build(&mut out, &limits).unwrap();
+    error_is_clean(
+        &start
+            .finish(&crypto, &garbled_reply(), &limits)
+            .unwrap_err(),
+    );
+
+    let start = SessionStart::new(&mut crypto, knobs, &params, 32).unwrap();
+    let mut session = start.finish(&crypto, &start_response(), &limits).unwrap();
+    debug_is_clean(&session);
+
+    let parts = CommandParts {
+        code: CommandCode::CREATE,
+        names: &[],
+        parameters: CANARY,
+    };
+    let usage = Use {
+        auth_value: &auth,
+        target: AuthTarget::OtherEntity,
+        attributes: SessionAttributes::NONE.with_continue_session(true),
+    };
+    debug_is_clean(&parts);
+    debug_is_clean(&usage);
+    error_is_clean(
+        &session
+            .authorize(&mut crypto, &parts, &usage, 33)
+            .unwrap_err(),
+    );
+    let issued = session.authorize(&mut crypto, &parts, &usage, 32).unwrap();
+    debug_is_clean(&issued);
+    debug_is_clean(&issued.block());
+    // Now the session holds the pending HMAC key, sessionKey || authValue, both canaries.
+    debug_is_clean(&session);
+    error_is_clean(
+        &session
+            .authorize(&mut crypto, &parts, &usage, 32)
+            .unwrap_err(),
+    );
+
+    // A response whose hmac does not verify.
+    let mut bad = vec![0x80, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32];
+    bad.extend_from_slice(&[0x5A; 32]);
+    bad.extend_from_slice(&[0x01, 0, 32]);
+    bad.extend_from_slice(CANARY);
+    let size = u32::try_from(bad.len()).unwrap().to_be_bytes();
+    bad[2..6].copy_from_slice(&size);
+    let response = parse_response(&bad, 0, &limits.framing).unwrap();
+    debug_is_clean(&response);
+    let e = session.verify_response(&crypto, &response, 0).unwrap_err();
+    assert_eq!(e, SessionError::ResponseHmacMismatch);
+    error_is_clean(&e);
+    debug_is_clean(&session);
+    error_is_clean(
+        &session
+            .authorize(&mut crypto, &parts, &usage, 32)
+            .unwrap_err(),
+    );
+}
+
+#[test]
+fn parameter_encryption_inputs_are_never_shown() {
+    let kdf = SessionKdf {
+        hash: Alg::SHA256,
+        session_value: CANARY,
+        nonce_newer: &[1; 16],
+        nonce_older: &[2; 16],
+    };
+    debug_is_clean(&kdf);
+    let mut data = [0u8; 4];
+    error_is_clean(&cfb_encrypt(&TestCrypto::new(), &kdf, 1, 128, &mut data).unwrap_err());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Types that derive `Debug` over raw octet or string fields, and why each is not secret. Anything else that does fails:
+/// hold a secret in `SecretBytes`, `Secret` or `AuthValue`, or write a redacting `Debug`. Add a line here only for a
+/// value that is not an authValue, session key, salt, seed or anything that can carry one.
+const PUBLIC_OCTETS: &[(&str, &str)] = &[
+    ("SessionStart", "nonce_caller, encrypted_salt"), // sent in the clear or encrypted to the TPM key
+    ("IssuedAuthorization", "nonce, hmac"), // the wire values of an HMAC session, not its key
+    ("PcrDigestInput", "Values, Digest"),   // PCR values
+    ("EccPoint", "x, y"), // a public point; a shared-secret point must not be returned in this type
+    ("PublicBody", "unique, unique"), // the public area
+    ("Public", "auth_policy"),
+    ("RsaSignature", "sig"),
+    ("EccSignature", "r, s"),
+];
+
+/// Types with a secret-typed field, each of which a canary test above must render.
+const SECRET_HOLDERS: &[&str] = &[
+    "Secret",
+    "SecretBytes",
+    "AuthValue",
+    "PasswordAuthorization",
+    "SensitiveCreate",
+    "Bind",
+    "SessionStart",
+    "Use",
+    "Pending",
+    "HmacSession",
+];
+
+struct Item {
+    name: String,
+    derives_debug: bool,
+    /// Fields (or variants) whose type mentions octets or a string.
+    raw: Vec<String>,
+    holds_secret_type: bool,
+}
+
+fn has_word(line: &str, word: &str) -> bool {
+    line.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|w| w == word)
+}
+
+/// The structs and enums of one source file, up to its `#[cfg(test)]` module.
+fn items(src: &str) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    let mut attrs = String::new();
+    let mut open: Option<(Item, i32)> = None;
+    for line in src.lines().map(str::trim) {
+        if line.starts_with("#[cfg(test)]") {
+            break;
+        }
+        if line.starts_with("//") {
+            continue;
+        }
+        let code = line.split("//").next().unwrap_or("").trim();
+        if open.is_none() {
+            if code.starts_with("#[") || (!attrs.is_empty() && !attrs.ends_with(']')) {
+                attrs.push_str(code);
+                continue;
+            }
+            let mut words = code.split_whitespace().skip_while(|w| w.starts_with("pub"));
+            let kind = words.next().unwrap_or("");
+            if kind == "struct" || kind == "enum" {
+                let name: String = words
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                    .collect();
+                let item = Item {
+                    name,
+                    derives_debug: attrs.contains("derive") && has_word(&attrs, "Debug"),
+                    raw: Vec::new(),
+                    holds_secret_type: false,
+                };
+                open = Some((item, 0));
+            }
+            attrs.clear();
+        }
+        let Some((item, depth)) = open.as_mut() else {
+            continue;
+        };
+        let octets = ["[u8", "<u8", "<[u8"].iter().any(|p| code.contains(p))
+            || has_word(code, "String")
+            || has_word(code, "str");
+        if octets {
+            let header = code.contains("struct ") || code.contains("enum ");
+            let label = if header {
+                "0".to_string()
+            } else {
+                code.trim_start_matches("pub ")
+                    .split([':', '(', '{'])
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            };
+            item.raw.push(label);
+        }
+        if ["SecretBytes", "Secret", "AuthValue"]
+            .iter()
+            .any(|w| has_word(code, w))
+            // The declaring line names the type itself, and a bare enum variant is not a field of that type.
+            && code.contains([':', '('])
+        {
+            item.holds_secret_type = true;
+        }
+        for c in code.chars() {
+            match c {
+                '{' | '(' => *depth += 1,
+                '}' | ')' => *depth -= 1,
+                _ => {}
+            }
+        }
+        if *depth <= 0 && (code.ends_with('}') || code.ends_with(';')) {
+            out.push(open.take().map(|(i, _)| i).unwrap());
+        }
+    }
+    out
+}
+
+fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rs_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn a_secret_cannot_hide_behind_a_derived_debug() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for krate in std::fs::read_dir(crates).unwrap() {
+        rs_files(&krate.unwrap().path().join("src"), &mut files);
+    }
+    let mut unexplained = Vec::new();
+    let mut explained = Vec::new();
+    let mut holders = Vec::new();
+    for file in &files {
+        for item in items(&std::fs::read_to_string(file).unwrap()) {
+            if item.holds_secret_type {
+                holders.push(item.name.clone());
+            }
+            if item.derives_debug && !item.raw.is_empty() {
+                let fields = item.raw.join(", ");
+                if PUBLIC_OCTETS.contains(&(item.name.as_str(), fields.as_str())) {
+                    explained.push(item.name);
+                } else {
+                    unexplained.push(format!("{}: {} ({fields})", file.display(), item.name));
+                }
+            }
+        }
+    }
+    assert!(
+        unexplained.is_empty(),
+        "derived Debug over raw octets; redact it or explain it in PUBLIC_OCTETS: {unexplained:#?}"
+    );
+    assert_eq!(
+        explained.len(),
+        PUBLIC_OCTETS.len(),
+        "stale PUBLIC_OCTETS entry: {explained:?}"
+    );
+    holders.sort();
+    let mut expected: Vec<&str> = SECRET_HOLDERS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(
+        holders, expected,
+        "a type holding a secret was added or removed: give it a canary test and list it in SECRET_HOLDERS"
+    );
+}
+
+#[test]
+fn the_guard_catches_what_it_claims() {
+    let found = items(
+        "/// doc\n#[derive(\n    Debug, Clone,\n)]\npub struct Leaky<'a> {\n    pub seed: &'a [u8],\n}\n\
+         #[derive(Debug)]\nstruct Tuple(Vec<u8>);\n\
+         #[derive(Debug)]\nenum E {\n    Seed([u8; 32]),\n    Other { name: String },\n}\n\
+         struct Held {\n    key: SecretBytes,\n}\n",
+    );
+    let summary: Vec<(&str, bool, usize, bool)> = found
+        .iter()
+        .map(|i| {
+            (
+                i.name.as_str(),
+                i.derives_debug,
+                i.raw.len(),
+                i.holds_secret_type,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("Leaky", true, 1, false),
+            ("Tuple", true, 1, false),
+            ("E", true, 2, false),
+            ("Held", false, 0, true),
+        ]
+    );
 }

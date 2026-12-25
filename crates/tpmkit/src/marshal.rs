@@ -137,10 +137,20 @@ impl fmt::Display for MarshalError {
 impl std::error::Error for MarshalError {}
 
 /// A cursor over input octets. Every read is bounds checked and advances only on success.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
+}
+
+/// Prints sizes only: the input may hold a password or a sensitive-create structure.
+impl fmt::Debug for Reader<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reader")
+            .field("len", &self.buf.len())
+            .field("position", &self.pos)
+            .finish()
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -342,10 +352,19 @@ impl<'a> Reader<'a> {
 }
 
 /// A cursor over a caller-provided output buffer. A failed write leaves the buffer position unchanged.
-#[derive(Debug)]
 pub struct Writer<'a> {
     buf: &'a mut [u8],
     pos: usize,
+}
+
+/// Prints sizes only: the buffer may hold a password or a sensitive-create structure.
+impl fmt::Debug for Writer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Writer")
+            .field("capacity", &self.buf.len())
+            .field("position", &self.pos)
+            .finish()
+    }
 }
 
 impl<'a> Writer<'a> {
