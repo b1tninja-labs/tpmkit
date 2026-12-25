@@ -17,9 +17,10 @@
 //!   code, and nothing else.
 //!
 //! What this module does **not** decide. The crate chooses no maximum: every size and count is a [`Limit`] the caller
-//! puts in [`FramingLimits`], and there is no `Default`. The specification's own bounds (one to three authorizations,
-//! at most seven handles, a minimum `authorizationSize` of 9) are not enforced here; a caller who wants them says so
-//! in the limits, or in the handle count it passes. The number of handles is given by the command code (Part 1 18.1),
+//! puts in [`FramingLimits`], and there is no `Default`. One bound of the specification is enforced whatever the limits
+//! say: an authorization area, present with the sessions tag, holds one to three session structures (Part 1 18.1; a
+//! command's `authorizationSize` is then at least 9). The bound of seven handles is not enforced here; it is in the
+//! handle count the caller passes. The number of handles is given by the command code (Part 1 18.1),
 //! which this module does not know, so the caller passes it.
 //!
 //! What it does not do either: no hashing, no HMAC, no session logic, no encryption. The authorization block's
@@ -317,6 +318,21 @@ fn handle_area_len(handle_count: usize) -> Result<usize, FramingError> {
         }))
 }
 
+/// An authorization area holds one to three session structures (Part 1 18.1), whatever the caller's limit allows.
+const SESSION_BLOCKS: Limit = Limit::new(1, 3);
+
+fn check_block_count(count: usize) -> Result<(), FramingError> {
+    if within(SESSION_BLOCKS, count) {
+        Ok(())
+    } else {
+        Err(MarshalError::CountOutOfRange {
+            count,
+            limit: SESSION_BLOCKS,
+        }
+        .into())
+    }
+}
+
 /// Parse blocks until `area` is used up, enforcing the count limit.
 fn blocks<'a, T>(
     area: &'a [u8],
@@ -350,6 +366,7 @@ fn blocks<'a, T>(
         }
         .into());
     }
+    check_block_count(out.len())?;
     Ok(out)
 }
 
@@ -424,6 +441,9 @@ pub fn build_command(
             limit: limits.authorizations,
         }
         .into());
+    }
+    if tag == SessionsTag::Sessions {
+        check_block_count(authorizations.len())?;
     }
 
     let mut w = Writer::new(&mut *out);
@@ -553,8 +573,8 @@ pub fn parse_command<'a>(
 /// A response with a non-success code: the bare 10-octet header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ErrorResponse {
-    /// The tag as received. Part 2 6.6.1 says `TPM_ST_NO_SESSIONS` or, for an unrecognised command tag,
-    /// `TPM_ST_RSP_COMMAND`; it is not enforced so that the code can always be read.
+    /// `TPM_ST_NO_SESSIONS` or, for an unrecognised command tag, `TPM_ST_RSP_COMMAND` (Part 2 6.6.1); any other tag is
+    /// refused.
     pub tag: Tag,
     /// The non-success `responseCode`.
     pub code: ResponseCode,
@@ -620,6 +640,10 @@ pub fn parse_response<'a>(
         // The caller's `total` limit is tuned for success responses; it must not hide the TPM's error code.
         if buf.len() != HEADER_LEN {
             return Err(FramingError::ErrorResponseNotHeaderOnly { size: buf.len() });
+        }
+        // Part 2 6.6.1: NO_SESSIONS, or RSP_COMMAND for a tag of TPM 1.2
+        if raw_tag != Tag::NO_SESSIONS && raw_tag != Tag::RSP_COMMAND {
+            return Err(FramingError::UnexpectedTag);
         }
         return Ok(Response::Error(ErrorResponse { tag: raw_tag, code }));
     }

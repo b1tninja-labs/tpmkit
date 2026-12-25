@@ -1154,3 +1154,20 @@ fn a_failed_write_leaves_the_writer_where_it_started() {
         assert_eq!(w.position(), 0, "ecdaa scheme, buffer {n}");
     }
 }
+
+#[test]
+fn the_xor_scheme_does_not_take_a_null_hash() {
+    // Part 2 Table 155: TPMI_ALG_HASH without "+"
+    let mut r = Reader::new(&[0x00, 0x0A, 0x00, 0x10, 0x00, 0x22]);
+    let want = StructError::Unsupported {
+        selector_of: Selector::XorHash,
+        selector: 0x0010,
+    };
+    assert_eq!(KeyedHashScheme::read(&mut r).unwrap_err(), want);
+    let mut out = [0u8; 8];
+    let scheme = KeyedHashScheme::Xor {
+        hash: Alg::NULL,
+        kdf: Alg::KDF2,
+    };
+    assert_eq!(scheme.write(&mut Writer::new(&mut out)).unwrap_err(), want);
+}
