@@ -98,7 +98,9 @@ exists, and the rest follow the ladder.
 
 A key operation is usually **several exchanges**: start a session, run the command with its authorization, flush the
 session (P3 §11.1, §28.4; a session whose `continueSession` is CLEAR is closed by the TPM itself on success, P2 §8.4).
-So the core's unit is an *operation value* that a driver steps:
+So the core's unit is an *operation value* that a driver steps. `docs/design/operations.md` refines this (nothing
+built) and replaces the single `step` of the sketch with separate calls for the next command, the reply, a lost
+exchange and cancellation; where the two differ, follow that document.
 
 ```text
 sketch (shape only, not code)
@@ -123,18 +125,17 @@ trait Operation {
 
 ### 2.2 `no_std`, alloc, sync, async (proposal, owner decision D2 and D8)
 
-- The core and `keys` are `#![no_std]`. Hot paths use caller-owned buffers (`..._into(&mut [u8]) -> Result<usize>`),
-  matching `cardkit`'s no-allocation crates. An `alloc` feature adds `Vec`-returning conveniences. `std` is only for
-  transport crates and the adapter. This keeps firmware and kernel-adjacent callers possible (D2's stated preference).
-- Public keys, signatures and shared secrets are returned as fixed-capacity or caller-slice values. **Their maximum
-  sizes come from the TCG text** (the largest key a TPM can be asked for), `[open]`: the buffer constants are written
-  when P2 is read for them, not guessed.
+- The core is `#![no_std]` with `alloc` (decided, D2, 2026-12-17): `extern crate alloc` is unconditional, a default `std`
+  feature only adds `std::error::Error`, and `keys` follows. The command layer returns owned, `alloc`-backed values;
+  the `..._into(&mut [u8])` forms and the separate `alloc` feature first proposed here were not built.
+- Public keys, signatures and shared secrets are bounded by caller limits today (`ObjectLimits`, `OperateLimits`,
+  `StructLimits`). The compile-time ceiling is decided (D11, 2026-12-17: a `Ceilings` struct with named profiles) and
+  not built; `keys` can start without it.
 - Sync is the shipped driver; async is a thin sibling driver written when a transport needs one. No trait in the core
   requires `Send`, `Sync` or `'static`.
-- Randomness (the session nonce, `P1 §19.6.3.2`: the caller's initial nonce is at least 16 octets) is supplied by a
-  caller-implemented source, never read from the OS by the core. Hash, HMAC and the session key derivation are D4;
-  until D4 is decided every operation that needs them (HMAC sessions) takes a `Crypto` provider argument and the
-  password-authorized path needs none.
+- Randomness (the session nonce, `P1 §19.6.3.2`: the caller's initial nonce is at least 16 octets) is supplied by the
+  caller, never read from the OS by the core. Hash, HMAC, the ciphers and the random source come through the
+  caller-supplied `Crypto` trait (decided, D4, 2026-12-17; `crypto.rs`); the password-authorized path needs none.
 
 ## 3. The command envelope the key API sits on
 
@@ -222,12 +223,14 @@ object attributes, authPolicy, parameters, unique). Design rules:
 
 ### 4.5 Persist across runs: three mechanisms
 
-A caller that must find the same key again after a power cycle has three choices; the API exposes all three behind one
-`KeyLocator` value the caller stores and the library interprets:
+A caller that must find the same key again after a power cycle has three mechanisms. The key API offers two of them
+(decided, D9, 2026-12-17: a blob under a primary is the default, a persistent handle is an option, re-derivation is not
+offered), behind one `KeyLocator` value the caller stores and the library interprets; the command layer can still express
+all three:
 
 | Mechanism | What the caller stores | TCG basis | Costs |
 |---|---|---|---|
-| Re-derive a primary | the template, the `inSensitive` data and the hierarchy | P3 §24.1 (same inputs, same object); P1 §14.2 | no TPM storage; breaks if the seed changes (P1 §14.4, §19.8: an owner change); the key's secret is a function of seed and template, so the template is as sensitive as the key's identity |
+| Re-derive a primary (not offered by `keys`, D9) | the template, the `inSensitive` data and the hierarchy | P3 §24.1 (same inputs, same object); P1 §14.2 | no TPM storage; breaks if the seed changes (P1 §14.4, §19.8: an owner change); the key's secret is a function of seed and template, so the template is as sensitive as the key's identity |
 | Blob + parent | `KeyBlob` and the parent's locator | P3 §12.1, §12.2; P1 §23.2 | the parent must be re-created or persistent first; bound to this TPM |
 | Persistent object | the persistent handle | P3 §28.5; P1 §15.7 | consumes TPM non-volatile space (`TPM_RC_NV_SPACE`); authorization is owner or platform; the handle range depends on which; fails if the handle exists (`TPM_RC_NV_DEFINED`) |
 
@@ -237,9 +240,8 @@ A caller that must find the same key again after a power cycle has three choices
   object, or one with `stClear` SET on it or an ancestor (`TPM_RC_ATTRIBUTES`).
 - `open_persistent(handle) -> LoadedKey-equivalent + public`: `TPM2_ReadPublic` takes no authorization (P3 §12.4), which
   is how the public key and the Name of a persistent object are learned.
-- Which mechanism a caller prefers is the caller's; the design only requires that **all three are expressible** so the
-  choice is not forced by the library. The recommendation for a long-lived key is blob-under-a-primary or persistent;
-  re-derived keys are for ones regenerated each run (D9 below).
+- Between the two offered mechanisms the choice is the caller's. A primary is still re-created from its template to serve
+  as the parent of a stored blob (D9, D10).
 
 ### 4.6 Public key export
 
@@ -250,11 +252,16 @@ A caller that must find the same key again after a power cycle has three choices
 `TPMU_PUBLIC_ID`/`TPMU_PUBLIC_PARMS`, 01.59 P2 §12.2, built in `structs.rs`) and the Name. It does **not** encode DER, SubjectPublicKeyInfo
 or a certificate request: that is a codec (`berkit`/`asn1core`) concern of the caller. The caller can recompute the
 Name from the public area with the `nameAlg` (P2 §12.2.4) or compare it with the one the TPM returned; a mismatch is an
-error, not a silent accept.
+error, not a silent accept. The built export (`object.rs`, `export_public_key`) takes a `PublicAreaInput` from the
+caller: whether the Name is hashed with or without the size prefix of the public area is not settled by Parts 1 to 3 and
+is left open (`handles.rs`).
 
 ### 4.7 Sign a caller-supplied digest
 
-`sign(key, digest, scheme, auth) -> Signature` is `TPM2_Sign` (P3 §20.2):
+`sign(key, digest, scheme, auth) -> Signature` is `TPM2_Sign` (P3 §20.2). `key` carries the public area: the built
+request (`operate.rs`, `SignRequest`) checks the attributes, scheme and digest size against it before sending, and
+refuses a returned signature of another scheme or hash. `TPM2_SignDigest` (Version 185) is outside the D2 baseline and
+deferred; if it is added, the choice is made from the commands the TPM reports, not from its revision number (D2).
 
 - The **caller hashes**. The TPM signs an externally provided digest with the key; the digest's size must match the hash
   of the signing scheme (P3 §20.2 NOTE 3). The library checks this before sending and does not hash for the caller.
@@ -313,9 +320,9 @@ enum Authorization<'a> {
 - **Password** (P1 §19.4): the reserved password handle, an empty nonce, only `continueSession` may be set, and the
   password compared with the entity's authValue. The TPM **truncates trailing zero octets from both values before
   comparing**, so two secrets that differ only in trailing zeros are the same to the TPM. The password travels **in the
-  clear** on the path to the TPM; P1 says it is suitable where that path is trusted or the value is well-known. The
-  library therefore reports which kind of authorization was used on each command and a transport crate may refuse a
-  password on a path it does not consider trusted. A single password handle may authorize more than one handle in the same
+  clear** on the path to the TPM; P1 says it is suitable where that path is trusted or the value is well-known. `Transport`
+  sees only bytes, so it cannot be told which kind was used or refuse a password; instead the caller has to name the
+  password form (`operations.md` section 5 and O7: designed, not built, O7 open). A single password handle may authorize more than one handle in the same
   command (P1 §19.4).
 - **HMAC session** (P1 §19.6): started with `TPM2_StartAuthSession` (P3 §11.1) with a caller nonce of at least 16 octets
   (P1 §19.6.3.2), optional salt encrypted to a TPM key and optional bind object contributing its authValue to the session
@@ -332,12 +339,14 @@ enum Authorization<'a> {
 - **`AuthValue`** is a secret newtype (section 6). Its constructors are the TCG convention: a byte string no longer than
   the digest of the object's `nameAlg` (P1 §19.6.4.2); a passphrase is used as is if it fits, with trailing zero octets
   removed, else the passphrase (trailing zeros removed) is hashed with `nameAlg` and the digest is the authValue (P1
-  §19.6.4.3). The hashing constructor needs the hash (D4); the "raw bytes" constructor does not. The convention is the
-  *caller's tool*; the library never accepts a secret from a source it invents.
+  §19.6.4.3). The built passphrase constructor (`auth.rs`, `from_passphrase`) does not hash: a long passphrase returns
+  `NeedsHash` and hashing is the caller's. `Crypto` (D4) makes a hashing constructor possible in `keys`; not built. The
+  convention is the *caller's tool*; the library never accepts a secret from a source it invents.
 - The authorization area holds at most three blocks; at most one extra session may encrypt, one decrypt and one audit
-  (P1 §18.6; see section 3). The first version uses no audit and no parameter encryption (an encrypted parameter must be the first
-  parameter and a `TPM2B`, P1 §18.4; `TPMS_SENSITIVE_CREATE` is the example given, so a *created authValue* can be
-  protected; P1 §21 unread, `[open]`).
+  (P1 §18.6; see section 3). No audit is built. Parameter encryption is built in the command layer (`session.rs`,
+  `authorize_command`; never run against a TPM): an encrypted parameter must be the first parameter and a `TPM2B` (P1
+  §18.4, §21), and `TPMS_SENSITIVE_CREATE` is the example given, so a *created authValue* can be protected. Whether the
+  first `keys` release exposes it is not decided.
 
 ## 6. Errors, retry safety and secrets
 
@@ -363,20 +372,22 @@ in it) is P2 §6.6, read (sections 12 and 13); the decoding is in `constants.rs`
 **Retry safety.** `AuthFailed::counted` tells the caller whether the failure consumed one of the TPM's attempts. Whether
 failures count against a TPM-wide counter or a per-key one depends on the key and its policy (section 8.3). The library
 never re-sends after an authorization failure or a transport error, because the first attempt may have counted.
-`TPM_RC_YIELDED` may be resubmitted a bounded number of times; `TPM_RC_TESTING` means a self-test is running. Anything
-else is the caller's decision.
+Nothing is resent for any other code either: `commands.rs` has a "no retry, ever" rule, and `TpmError::retry_reason`
+tells the caller that a code (`TPM_RC_YIELDED`, `TPM_RC_TESTING`, a self-test running) describes a state a resubmission
+may get past. Resubmitting is the caller's decision (`operations.md` O4).
 
 ### 6.2 Secrets (invariant 6)
 
 - Secret types: `AuthValue`, session key and salt, `inSensitive` data, the shared point from `ecdh`, the plaintext from `rsa_decrypt`, and any seed or proof if ever held. All have a
-  `Debug` that prints a redaction marker and **no `Display`**. None derives `Clone` unless a caller needs it; none is
+  `Debug` that prints a redaction marker. None shows its content through `Display`: the holders in `secret.rs` have a
+  redacting `Display`, `AuthValue` has none. None derives `Clone` unless a caller needs it; none is
   `Eq` by derive (a comparison, if needed, is constant time and named).
 - **Command and response buffers are secret-bearing.** A password authorization puts the authValue in the command bytes
   (P1 §19.4), and a decrypt response holds the plaintext. The in-memory recording transport of the matrix therefore
   stores buffers in a type with a redacting `Debug`, and the library's own errors never embed command bytes. A transport
   that logs must be told the buffers are secrets; the design says so in the trait documentation.
-- **Zeroising memory on drop** cannot be done in safe Rust without a dependency (`unsafe` is forbidden, invariant 8). Whether
-  to take a vetted crate for this is an **owner decision (D8)**; until then secrets are redacted but not guaranteed erased.
+- **Zeroising memory on drop** is best effort (decided, D8, 2026-12-17: no `zeroize` dependency): an overwrite, a compiler
+  fence and `black_box` in `secret.rs`, with its limits documented there. Secrets are redacted but not guaranteed erased.
 - Errors carry handles, response codes and the *class* of authorization, never an authValue, a nonce or a key.
 
 ## 7. The hierarchy model the API must not hide
@@ -398,65 +409,66 @@ Facts the caller must be able to see, from P1 §14, §23:
 
 ## 8. The seam with cardkit
 
-The card side's design is `cardkit` branch `claude/piv-applet-skeleton-0eef16`, `docs/design/piv-applet.md` (read for
-this section, commit on that branch). Its `KeyBackend` is a sketch owned by the card side. `tpmkit` and `cardkit` do not
-depend on each other.
+The card side's design is `cardkit` branch `claude/piv-applet` (commit `950e36f`), `docs/design/piv-applet.md` section 5.
+Its `KeyBackend` is a sketch owned by the card side: `piv-applet` is built through SELECT and GET DATA, and the trait is
+not in code. No adapter exists. `tpmkit` and `cardkit` do not depend on each other.
 
 ### 8.1 Dependencies
 
 ```
       cardkit workspace                                  tpmkit workspace
-  apdu-core  piv-model  piv-applet  (KeyBackend trait)       tpmkit (keys, sessions, Transport)
+  apdu-core  piv-model  piv-applet  (KeyBackend trait)       tpmkit (object, operate, sessions, Transport)
         \         |          /                                      |
-         \        |         /                          tpmkit-sim | -tpmrm | -tbs | -tis
+         \        |         /                          tpmkit-sim | -tpmrm | -tis   (-tbs planned)
           +-------+--------+                                       |
                   |                                                |
-        ADAPTER  (implements KeyBackend; calls tpmkit::keys)  <-----+
+        ADAPTER  (implements KeyBackend; calls ::object, ::operate) <-+
                   |
         composition root (virtual-card binary: reader + applet + adapter + transport + key store)
 ```
 
 - `piv-applet` depends on neither `tpmkit` nor the adapter. `tpmkit` depends on neither `cardkit` nor `piv-model`.
 - The adapter depends on both, which makes it the only place that knows a card key reference and a TPM handle.
-  **Where it lives is owner decision V3**, not ours; the notes weigh a feature-gated crate in `cardkit` (makes `cardkit`
-  depend on an unpublished, source-blocked project) against a third repository (a new shell under `PORTFOLIO.md` §7).
-  A third option follows from this design and costs neither: **the adapter is a module of the composition root** (the
-  binary or crate that wires reader, applet, backend and transport together already depends on every piece), and is
-  promoted to its own crate only when a second consumer wants it. Recommended; it is the least new structure and keeps
-  the arrow one-way.
-- The adapter needs `std` (key store file, transport crates). The two cores stay `no_std`.
+  **Where it lives (V3) was decided on 2026-12-17 for `tpmkit`'s side** (`ROADMAP.md`; `cardkit`'s owner may overturn, and
+  `piv-applet.md` still lists it open): a module of the card emulator's composition root (the binary or crate that wires
+  reader, applet, backend and transport together already depends on every piece), not a crate here; it is promoted to its
+  own crate only when a second consumer wants it.
+- The adapter needs `std` (key store file, transport crates). Both cores are `no_std`; `tpmkit` needs `alloc` (D2) and
+  `piv-applet` allocates nothing.
 
 ### 8.2 `KeyBackend` onto `tpmkit::keys`
 
-`piv-applet` design §5: `generate(key, alg) -> PublicKey`, `public(key) -> PublicKey`, `sign(key, digest) -> Output`,
-`agree(key, peer) -> Output`, `type Error`, no allocation, `PublicKey` and `Output` caller buffers.
+`piv-applet` design §5: `generate(key, alg) -> PublicKey`, `public(key) -> PublicKey` (`public` takes `&self`),
+`sign(key, digest) -> Output`, `agree(key, peer) -> Output`, `type Error`, no allocation, `PublicKey` and `Output` caller
+buffers. There is no `tpmkit::keys` module yet; the table names what exists in the command layer.
 
-| `KeyBackend` | `tpmkit::keys` call(s) | Adapter's own work (not tpmkit's) |
+| `KeyBackend` | `tpmkit` | Adapter's own work (not tpmkit's) |
 |---|---|---|
-| `generate(key, alg)` | `capabilities` to check support; `create_primary` or `create_key` (4.3); `persist` or return a blob (4.5); `public` (4.6) | map card algorithm to a `KeyTemplate`; choose nameAlg, attributes, `noDA`; choose hierarchy and parent; pick and store the `KeyLocator`; delete any previous key for that reference |
-| `public(key)` | `public` from a stored value, or `open_persistent` + `ReadPublic` (4.5, 4.6) | encode into the card's wire form (DER, point format): not tpmkit |
-| `sign(key, digest)` | `load` if needed; `sign` (4.7) with the caller-chosen scheme; `flush` | decide the scheme per algorithm; encode the signature the card way |
-| `agree(key, peer)` | `load` if needed; `ecdh` (4.8) | choose which coordinate is the output |
-| `type Error` | `keys::Error` (6.1) | classify into whatever the applet's status words need: the adapter reads `counted` and `Locked` |
-| `KeyRef`, `AlgorithmId` | none: the adapter's table maps them to `KeyLocator` and `KeyTemplate` | the table; its storage |
+| `generate` | `commands::get_capability`; `object::ObjectCommand::create_primary`, or `::create` then `::load`; `::persist` or keep the blob; `object::export_public_key` | map the algorithm to a template and attributes, including `noDA`; authValue generation and storage; hierarchy, parent, locator; replace the old key (`::evict`) |
+| `public` | a stored value, or `ObjectCommand::read_public` then `export_public_key` | the card wire form. `&self` cannot drive `Transport::exchange(&mut self)`: cache the key at `generate`, or use interior mutability |
+| `sign`, ECC | `::load` if needed; `operate::SignRequest`; `::flush` | pick scheme and hash (the card gets bytes only); encode the DER `Ecdsa-Sig-Value` |
+| `sign`, RSA | `operate::RsaDecryptRequest` with `RsaScheme::Null` | the input is already padded (below); the key needs `decrypt` |
+| `agree`, ECDH | `operate::EcdhRequest` | parse the uncompressed peer point; return X only, padded on the left to the curve size (`SharedPoint` is not padded) |
+| RSA key transport (key management) | `RsaDecryptRequest`, `RsaScheme::Null` | return the encoded message EM; the trait has no method named for it |
+| `type Error` | `commands::TpmError` (`AuthFailed { counted, .. }`, `Lockout`) | map to status words |
+| `KeyRef`, `AlgorithmId` | none | the table and its storage |
 
 Findings from reading `piv-applet.md` against this API (changes the card side may want, not changes to tpmkit):
 
-1. **`sign` has no authorization parameter in the card design** ("PIN verification stays in the applet; `sign` takes no
-   authorisation parameter in this sketch"). The TPM needs authorization on every use (4 and 5). Either the trait grows an
-   authorization argument (the first sketch in `virtual-smartcard.md` §5 had one) or the backend gains an
-   `unlock(key, secret)`/`lock(key)` hook that the applet calls when its own state machine accepts the user's secret and
-   the adapter keeps the derived `AuthValue` for the session of use. Which is better depends on the PIN mapping (8.3);
-   this document recommends the **hook form**, because a per-call argument forces the applet to hold the secret in its
-   state and the applet's design says it holds none.
-2. **A digest or a block?** The card design says the applet's backend receives a `digest`. For the card operations
-   named in `virtual-smartcard.md` §3.3 the host may instead hand over data **already padded** for an RSA key and the
-   card does only the private-key operation. A TPM can do either: sign a digest (4.7, the TPM pads according to the
-   scheme) or the raw private operation on a block (4.8, `rsa_decrypt` with no padding). Which the card needs is an
-   SP 800-73-5 / SP 800-78-5 question (8.4). `tpmkit` offers both; the adapter chooses; the trait may need a second
-   method or a mode argument. Whether one key can be used for both is the unread P2 §8.3.3 rule (4.2).
-3. **`PublicKey` and `Output` as caller buffers** fit `tpmkit`'s `_into` forms (2.2). The maximum capacity constants are
-   `[open]` until P2 is read for them.
+1. **`sign` has no authorization parameter.** The design says PIN verification stays in the applet and leaves whether the
+   PIN derives anything to V4. Under V4 option A (the default for `tpmkit`'s side since 2026-12-17) none is needed: the
+   key's authValue is a stored high-entropy value that the adapter supplies itself. An `unlock`/`lock` hook or an argument
+   is needed only if option B or C is taken.
+2. **A digest or a block: both, by key type.** Data to be signed is hashed off-card (SP 800-73-5 Part 2 §3.2.4). For ECDSA
+   the card receives the hash (A.4.2); for RSA it receives the padded PKCS #1 v1.5 or PSS value (A.4.1; A.3 shows the same
+   shape for the authentication key). The TPM operation for RSA is therefore the raw private-key operation
+   (`RsaDecryptRequest` with the NULL scheme), even for a signing reference, so that TPM key needs `decrypt` and a NULL
+   scheme, not `sign`. The sketch's parameter name `digest` is wrong for RSA; one method taking the card's input is enough
+   if it dispatches on `AlgorithmId`. (Our inference: this departs from section 12 Q2's separate-keys advice only in that
+   an RSA signing reference of the card is a decryption key to the TPM.)
+3. **Caller buffers.** `tpmkit` returns owned, `alloc`-backed values (`ExportedPublicKey`, `SharedPoint`); the adapter
+   copies into the card's buffers. Size limits come from `ObjectLimits` and `StructLimits` (D11); `PublicKey` and
+   `Output` are not defined by the card side yet. The largest sizes PIV asks of these keys are in SP 800-78-5 Table 1.
 4. **Persistence belongs to the adapter.** The card keeps keys across power cycles; `tpmkit` returns locators and blobs
    and stores nothing (section 1).
 
@@ -483,35 +495,37 @@ What TCG text says (all P1, read in 01.38 and unchanged in 01.59 apart from sect
   A PIN Fail index must have `NO_DA` SET; a PIN index has `AUTHWRITE` CLEAR with one of the platform, owner or policy write
   attributes, does not authorize before it is written, and cannot be a bind object (01.59 P3 `NV_DefineSpace`, P1 37.2).
   Reaching it needs `TPM2_NV_DefineSpace`, `TPM2_NV_Write` (P1 §37.2.6.6) and `TPM2_PolicySecret` in a policy session
-  (read, section 12; not built) and the `NV`/`policy` rows; hence the "attempt-limited gate" row, `[open]`.
+  (read, section 12). The NV commands and the `PolicySecret` digest are built (`nv.rs`, `policy.rs`); the `PolicySecret`
+  wire command, the start and use of a policy session and the gate are not; the "attempt-limited gate" row is `[open]`.
 
-So three designs, none decided here, for what the card's retry counter *is*:
+So three designs for what the card's retry counter *is*:
 
 | | Counter lives | Secret protects the key? | TPM facts needed | Cost |
 |---|---|---|---|---|
 | A | the applet (software) | no: the TPM key's authValue is a stored high-entropy value, unlocked by the applet after its own check | password auth only (read) | simplest; the card secret gates the *applet*, not the TPM key; physical access to the adapter's store defeats it |
 | B | the TPM, global DA | yes: the card secret (via 5's convention) is the key's authValue, DA protected | password or HMAC (read); DA (read) | wrong guesses lock out the whole TPM for every user of DA-protected values (P1 §19.8) |
-| C | the TPM, per entity (PIN Fail index) | yes: policy on the key requires the index's authValue | NV and policy commands (read, not built) | per-key counter independent of global DA, which is what P1 says the index is for; most complex |
+| C | the TPM, per entity (PIN Fail index) | yes: policy on the key requires the index's authValue | NV and policy commands (partly built; gate not assembled or tested) | per-key counter independent of global DA, which is what P1 says the index is for; most complex |
 
-This is **owner decision V4**, now with its TCG facts. `tpmkit` offers what is needed for each: password authorization for
-A and B (rung 4), a gate (a PIN Fail index plus the policy that points at it) for C (a row, not built).
+This is **owner decision V4**, decided 2026-12-17 for `tpmkit`'s side (`cardkit` may overturn): A is the default, C a later
+gate row, and B is not offered as a default. `piv-applet.md` still lists V4 open. `tpmkit` offers password authorization
+for A (and for B, rung 4); the gate for C (a PIN Fail index plus the policy that points at it) is a row, not built.
 
 ### 8.4 PIV facts: which need which text
 
 | Question | Needs TCG text | Needs SP 800-73-5 / 800-78-5 text | Settled by | Status |
 |---|---|---|---|---|
-| Which key algorithms and sizes can the virtual card offer | yes: what this TPM implements (`capabilities`, P3 §30.2, which `TPM_ALG`/curve values: Algorithm Registry, P2 §6) and whether a platform profile makes some mandatory (PC Client Platform TPM Profile, **not imported**) | yes: the card standard's algorithm list (`piv-model` `algorithm.rs`; SP 800-78-5, unread here) | the intersection, computed at run time | `[open]` both |
-| RSA or ECC, key sizes the TPM can create | yes (capabilities; `TPMU_PUBLIC_PARMS` per type, unread) | yes | run-time capability query | `[open]` |
-| Hash and padding scheme for a signature | yes (P3 §20.2 read: scheme named by the caller; scheme identifiers: registry) | yes: whether the card receives a digest or a padded block (8.2 item 2) | the card side | `[open]` on the card text |
-| Does a key need to be both sign and decrypt | yes (P2 §8.3.3, unread) | yes (which references allow which operation; the note says private-key exponentiation is barred on some references) | adapter | `[open]` |
-| The card secret to authorization value mapping (length, padding, encoding) | yes, the *TPM side* is read (P1 §19.6.4.2, §19.6.4.3: size cap, trailing zero removal, hash if long; password compare truncates trailing zeros, §19.4) | yes: the card's secret format (`piv-model` `pin.rs` padding, SP 800-73-5, unread here) | adapter; a card secret padded with a trailing byte pattern interacts with the zero-truncation rule | `[open]` card text |
-| The retry counter semantics and what happens at zero | yes (designs A to C above; P1 §19.8, §37.2.8 read) | yes: the card's counter behaviour (the card note says the standard leaves card behaviour after wrong attempts unsaid) | owner V4 | `[open]` |
+| Which key algorithms and sizes can the virtual card offer | yes: what this TPM implements (`capabilities`, P3 §30.2; Algorithm Registry, P2 §6) and what the platform profile makes mandatory (PTP 1.07 §4.3, §4.4) | yes: the card standard's algorithm list (`piv-model` `algorithm.rs`; SP 800-78-5 §3.1 Table 1) | the intersection, computed at run time | card side settled. TPM side: the profile requires the larger RSA size PIV lists and does not allow the smallest one that PIV still identifies (for retired keys), and both PIV curves are mandatory (Table 4); query capabilities at run time, an installed TPM may follow an older profile |
+| RSA or ECC, key sizes the TPM can create | yes (capabilities; per-type parameters built in `structs.rs`) | yes | run-time capability query | run-time query |
+| Hash and padding scheme for a signature | yes (P3 §20.2 read: scheme named by the caller; scheme identifiers: registry) | yes: ECDSA gets a hash, RSA a padded block (8.2 item 2) | the card side | settled |
+| Does a key need to be both sign and decrypt | yes (which TPM use each operation needs) | yes (SP 800-73-5 Part 2 §3.2.4) | adapter | settled: each PIV operation needs one TPM use; ECDSA signing needs `sign`, RSA signing and key transport and ECDH need `decrypt`. The standard's bar on exponentiation for the authentication and signature keys refers to the ECDH parameter of the command (also the reading in `piv-model` `keyref.rs`); it does not bar RSA |
+| The card secret to authorization value mapping (length, padding, encoding) | yes, the *TPM side* is read (P1 §19.6.4.2, §19.6.4.3: size cap, trailing zero removal, hash if long; password compare truncates trailing zeros, §19.4) | yes: SP 800-73-5 Part 2 §2.4.3: a decimal PIN padded to a fixed length; a PUK that is a fixed-length binary value | adapter | settled for text. Our inference: zero truncation cannot touch a padded PIN but can touch a PUK that ends in a zero octet; neither reaches the TPM under option A |
+| The retry counter semantics and what happens at zero | yes (designs A to C above; P1 §19.8, §37.2.8 read) | yes: a wrong PIN is reported with the remaining count and decrements it; the reset value is bounded (SP 800-73-5 Part 2 §3.2.1.1; Part 1 §5.1); at zero VERIFY fails without comparing (Part 2 §3.2.1); a badly formatted PIN may or may not count; RESET RETRY COUNTER needs the PUK (§3.2.3); the signature key needs the PIN before every use (Part 1 §3.2.1) | owner V4 | card text settled; V4 = A |
 | Key reference to TPM key mapping, storage, deletion | no | no | adapter design | decision, not text |
 | Whether a quote or a certify belongs in the card path | partly (P3 §18.2, §18.4, P1 §31) | the card's own attestation command, if any (none read) | owner | `[open]`, out of the seam (steer 5) |
-| Retry-count to status word translation | no | yes | applet | card text only |
+| Retry-count to status word translation | no | yes | applet | settled: SP 800-73-5 Part 2 §3.2.1, §3.2.1.1 (the applet's work) |
 
 Rule for this table: a row is **text-only on one side** when the other side's behaviour is the same whichever way the
-text falls; it needs both when the combination is the question. None of the rows is decided here.
+text falls; it needs both when the combination is the question. This table takes no owner decision.
 
 ## 9. Tests
 
@@ -531,8 +545,9 @@ Invariants 2 and 7: a row is `[ok]` only with a test that would fail on regressi
    child, sign a digest and verify the signature **with a library that is not tpmkit**, persist and re-open, flush,
    exercise each error class (wrong password counted vs not, wrong scheme, wrong digest size, missing attribute). These
    are the first real checks of the key API and the only way to assert "determinism" of `create_primary` (same template,
-   same object, P3 §24.1). **Which simulator is open decision D7 and is not chosen here.** Properties wanted from
-   whichever is chosen: a socket or in-process interface that `tpmkit-sim` can frame from *its* documentation; a
+   same object, P3 §24.1). **The peer is decided (D7, 2026-12-17): the TCG reference
+   simulator `ms-tpm-20-ref` first, `swtpm` as a second peer on Linux; neither has been run.** Properties wanted from a
+   peer: a socket or in-process interface that `tpmkit-sim` can frame from *its* documentation; a
    deterministic or resettable state so a seed change can be provoked; the ability to set dictionary-attack parameters
    (to test `Locked`); a build that can be fetched in CI. A candidate may not be adopted by reading its source into our
    code (invariant 5); reading it to find an error in our reading of TCG is allowed.
@@ -561,22 +576,25 @@ Invariants 2 and 7: a row is `[ok]` only with a test that would fail on regressi
 | Q7 | `TPM2_CreateLoaded` and `TPM2_ObjectChangeAuth` | P3 §12.9, §12.8 |
 | Q8 | load and context after a seed change; transient slot rules | P1 §29, §30 |
 | Q9 | certify a created key; the standard attestation structure | P3 §18.2, P1 §31.2, P2 §10.12 |
-| Q10 | whether an application may use the storage hierarchy and with what authorization on a given platform; algorithm minimums | PC Client Platform TPM Profile (not imported), platform policy |
+| Q10 | whether an application may use the storage hierarchy and with what authorization on a given platform; algorithm minimums | PC Client Platform TPM Profile (PTP 1.07, in the `tcg` collection: algorithm and curve minimums read, 8.4; use of the hierarchy not read), platform policy |
 | Q11 | the same facts in the revision D2 selects: **done 2026-12-25, section 17** | P1/P2/P3 of 01.59 against 01.38, plus errata 1.8 |
 | Q12 | which curves require which scheme and KDF | Algorithm Registry Table 3, P2 §6.4 |
 
 ## 11. Owner decisions (new or sharpened)
 
-D4, D5, D6 and D7 in `ROADMAP.md` are updated; the new ones are:
+D4, D5, D6 and D7 in `ROADMAP.md` are updated, and all four were decided on 2026-12-17; the new ones are:
 
 - **D8. Secrets in memory.** Take a vetted zeroising dependency (licence read) or accept redaction without erasure.
+  **Decided 2026-12-17:** no dependency; the in-tree overwrite stays and its limit is documented (6.2).
 - **D9. Which persistence mechanism is the default** for a long-lived key: blob under a primary, persistent handle, or
-  re-derivation (4.5). Recommended: blob under a primary, persistent handle as an option.
+  re-derivation (4.5). **Decided 2026-12-17:** blob under a primary; persistent handle as an option; re-derivation is not
+  offered.
 - **D10. Which hierarchy and authorization the library assumes a caller has** (a storage-hierarchy primary needs owner
-  authorization, P3 §24.1) and whether `tpmkit` ever manages hierarchy authorizations itself (recommended: no, the caller
-  supplies them).
+  authorization, P3 §24.1) and whether `tpmkit` ever manages hierarchy authorizations itself. **Decided 2026-12-17:** the
+  caller supplies them; `tpmkit` never manages them.
 - V3 (adapter location) and V4 (PIN versus TPM authorization) from `virtual-smartcard.md` are the card side's, with the
-  facts of 8.1 and 8.3 now attached.
+  facts of 8.1 and 8.3 now attached. **Decided 2026-12-17 for `tpmkit`'s side** (`cardkit` may overturn): V3, a module of
+  the composition root; V4, option A by default.
 
 ## 12. Findings of the fan-out read (2026-12-15), and what they change above
 
@@ -588,20 +606,20 @@ against the PDF before it is encoded**, and no numeric value is copied into this
 | Q | Result (Rev 01.38 unless stated) | Effect on this design |
 |---|---|---|
 | Q1 | A response code is either format-zero or format-one; format-one embeds a parameter, handle or session number; the table gives each named code as a base plus an offset (P2 §6.6.2, §6.6.3). The row-to-value pairing of Table 16 was reconstructed from interleaved columns and `BINDING` was not matched with confidence | typed error map is writable; values are not hard-coded until checked in the PDF |
-| Q2 | For RSA a key may have sign and decrypt both SET if `restricted` is CLEAR and the scheme is NULL (P2 §12.2.3.5 Table 196); sign shall not be set when decrypt and restricted are both set (P2 §8.3.3). ECC is not settled by Part 2. **Version 185 deprecates keys with both sign and decrypt** (P2 and P3 text) | **change 4.2 default: separate keys for signing and for decryption/agreement.** The "raw private-key operation on a padded block" of 4.8 then needs a decrypt key, not the signing key; whether a card key can be split is a card-side question (8.2 item 2) |
+| Q2 | For RSA a key may have sign and decrypt both SET if `restricted` is CLEAR and the scheme is NULL (P2 §12.2.3.5 Table 196); sign shall not be set when decrypt and restricted are both set (P2 §8.3.3). ECC is the same: an unrestricted key may have both SET, with scheme NULL (P1 Table 24; P2 Table 198; Part 4 `SchemeChecks`). **Version 185 deprecates keys with both sign and decrypt** (P2 and P3 text) | **change 4.2 default: separate keys for signing and for decryption/agreement.** The "raw private-key operation on a padded block" of 4.8 then needs a decrypt key, not the signing key; whether a card key can be split is a card-side question (8.2 item 2) |
 | Q3 | Maximum RSA and ECC buffer sizes, the RSA key-size list and the curve list are symbols the TPM defines for itself and Part 2 never gives a value; the reference values are in Part 4 (unread) (P2 §11.2.4.5 note and the symbols). Bounds given: label buffer, symmetric data | the capacity constants of 2.2 come from the capability query at run time, with a compile-time ceiling chosen from Part 4 once read |
-| Q4 | Command and response parameter hashes (P1 eq. 15, 16); the authorization HMAC (eq. 17) with variants for bound and unbound sessions; the session key is `KDFa` over authValue concatenated with the salt with the nonces; XOR obfuscation and CFB parameter encryption derive from `KDFa` with their own labels; KDFa is named as SP 800-108 counter mode with HMAC as the PRF (P1 §11.4.10); ECDH salting uses a second KDF from SP 800-56A. **No worked vector in the text.** Unstated or ambiguous: the NUL separator in labels, trailing-zero handling of the authValue inside the session-key KDF, which authValue is used for bound or multi-handle commands, CFB segment size | D4's provider needs: hash, HMAC, KDFa (SP 800-108 counter mode), a CFB cipher, RNG, and for salting RSA-OAEP or ECDH with KDFe. HMAC session vectors are constructed or simulator-captured (section 9 items 1 and 4); the five ambiguities are decided by a simulator test, not by reading |
-| Q5, Q6 | A PIN Fail index (NV type PIN Fail, `noDA` SET, `pinCount` then `pinLimit`) defined with owner authorization; first write by owner or the index's policy, never the PIN; the index's Name changes after the first write so it must be re-read; the key's policy digest is computed offline by extending with PolicySecret over that Name and then PolicyCommandCode; the key is created with `userWithAuth` CLEAR; use is policy session, PolicySecret with the PIN, PolicyCommandCode, then the key command. A trial PolicySecret still checks the PIN. Wrong PIN raises `pinCount` and leaves the global counter alone; the prose does not say which of the two authorization-failure codes comes back (reference code: BAD_AUTH). At the limit the prose says only that authorization fails (reference code: an "unavailable" code). Errata (r138 §2.34) recommend owner-read, policy-write indexes and warn that reference code before a later fix changed `pinCount` on policy-authorized access | **option C of 8.3 is workable on paper.** Gate row stays `[open]`; it needs a simulator test because the prose leaves the codes unstated and the errata say reference behaviour was wrong in places. Command-code values are not taken from this extraction: the Part 2 table is damaged in it and disagrees with Part 4 comments for several commands |
+| Q4 | Command and response parameter hashes (P1 eq. 15, 16); the authorization HMAC (eq. 17) with variants for bound and unbound sessions; the session key is `KDFa` over authValue concatenated with the salt with the nonces (eq. 18); XOR obfuscation and CFB parameter encryption derive from `KDFa` with their own labels; KDFa is named as SP 800-108 counter mode with HMAC as the PRF (P1 §11.4.10); ECDH salting uses a second KDF from SP 800-56A. **No worked vector in the text.** Re-checked in 01.59: a zero octet is added to a label only if it does not end in one (P1 §11.4.10.2); trailing zeros are removed from an authValue used in an authorization computation (P1 §19.6.4.3, eq. 17 NOTE 2), while the session-key equation itself says nothing about them (the `AuthTrim` knob of `session.rs`); the session key uses the bind entity's authValue (eq. 18) and the HMAC and parameter encryption the authorized entity's (eq. 17, §21.1); P1 Table 1 gives CFB feedback as the full block | D4's provider needs: hash, HMAC, KDFa (SP 800-108 counter mode), a CFB cipher, RNG, and for salting RSA-OAEP or ECDH with KDFe. HMAC session vectors are constructed or simulator-captured (section 9 items 1 and 4); a simulator test confirms our implementation of these, and decides the session-key trimming the equation leaves unsaid |
+| Q5, Q6 | A PIN Fail index (NV type PIN Fail, `noDA` SET, `pinCount` then `pinLimit`) defined with owner authorization; first write by owner or the index's policy, never the PIN; the index's Name changes after the first write so it must be re-read; the key's policy digest is computed offline by extending with PolicySecret over that Name and then PolicyCommandCode; the key is created with `userWithAuth` CLEAR; use is policy session, PolicySecret with the PIN, PolicyCommandCode, then the key command. A trial PolicySecret still checks the PIN. Wrong PIN raises `pinCount` and leaves the global counter alone; the prose does not say which of the two authorization-failure codes comes back (reference code: BAD_AUTH). At the limit the prose says only that authorization fails (reference code: an "unavailable" code). Errata (r138 §2.34) recommend owner-read, policy-write indexes and warn that reference code before a later fix changed `pinCount` on policy-authorized access (an erratum for Rev 01.38; section 17.2 records it fixed in the 01.59 reference code, and errata 1.8 has no entry for it) | **option C of 8.3 is workable on paper.** Gate row stays `[open]`; it needs a simulator test because the prose leaves the codes unstated and the errata say reference behaviour was wrong in places. Command-code values are not taken from this extraction: the Part 2 table is damaged in it and disagrees with Part 4 comments for several commands |
 | Q7 | `TPM2_CreateLoaded` creates and loads in one command, the object kind decided by the parent; for primary and derived objects it returns no private part and no creation data. **Deprecated in Version 185** | do not build on it; `create` + `load` stays the documented path |
-| Q8 | An ordinary object's private area is protected under the parent's seed; a storage-seed change invalidates storage-hierarchy objects; saved contexts stop loading because their proof changes (P1 §26, §30). Only two loaded objects of any type are required (P1 §41.3); the TPM reports its own minimum; a full TPM returns an object-memory or memory error; import, persistent-object use and a hash start can take a slot incidentally (P1 §30.7) | confirms 4.4 and 7; the adapter must not assume more than two loaded keys and must flush after each use |
-| Q9 | A certify result is an attestation structure plus a signature: magic, type, qualified signer, the caller's extra data, clock info, firmware version, and the attested name and qualified name. A verifier checks the signature, magic and type, the nonce, and the name against the public area it holds, and the qualified-name chain and signer trust. Storage-hierarchy keys obfuscate counters. **Conflict between texts:** P3 §18.2 says a public-only object cannot be certified, P1 §29.4 says an external object loaded with both parts can | row stays `[open]`, conflict recorded |
+| Q8 | An ordinary object's private area is protected under the parent's seed; an SPS change (`TPM2_Clear`) invalidates all storage-hierarchy objects and all ordinary endorsement-hierarchy objects, and only endorsement primaries can be recreated (P1 §14.3); saved contexts stop loading because their proof changes (P1 §26, §30). Only two loaded objects of any type are required (P1 §41.3); the TPM reports its own minimum; a full TPM returns an object-memory or memory error; import, persistent-object use and a hash start can take a slot incidentally (P1 §30.7) | confirms 4.4 and 7; the adapter must not assume more than two loaded keys and must flush after each use |
+| Q9 | A certify result is an attestation structure plus a signature: magic, type, qualified signer, the caller's extra data, clock info, firmware version, and the attested name and qualified name. A verifier checks the signature, magic and type, the nonce, and the name against the public area it holds, and the qualified-name chain and signer trust. Storage-hierarchy keys obfuscate counters. No conflict: P3 §18.2 bars public-only objects, P1 §29.4 allows certifying an external object loaded with both parts (section 13) | a simulator test confirms it |
 | Q11 | Facts that hold, renumbered (Version 185 Part 1 is renumbered by three from old §10 on): password truncation, 16-octet nonce, HMAC equation, nonce binding, roles, `userWithAuth`, DA rules and the two authorization-failure codes, handles, proofs, Create, Load, ReadPublic, ECDH_ZGen, CreatePrimary, FlushContext. **Changed:** `TPM2_Sign` is deprecated in Version 185 in favour of `TPM2_SignDigest`, and a key with the x509 sign attribute cannot use it (the attribute and the rule are already in 01.59, section 17); `TPM2_CreateLoaded` deprecated; `TPM2_EvictControl` in 185 can persist a public-only object, and 01.83 adds firmware-limited hierarchies as a failure case; `TPM2_Quote` with a NULL signing handle no longer may return `TPM_RC_SCHEME` in 185; new `TPMA_OBJECT` bits (firmware-limited and SVN-limited; x509 sign is already in 01.59). Not new, although this row first said so: the authValue size cap with its "the TPM does not enforce this" note, and the rule that a session bound to a DA-protected entity is subject to DA, are both in 01.38; `StartAuthSession` giving `TPM_RC_VALUE` for a scheme other than OAEP or NULL is already in 01.59. 185 deprecates an unrestricted salt key; RSA decrypt with a NULL key scheme plus a non-NULL call scheme is deprecated in 185 | D2 must name the revision before any of this is encoded. **`sign` in 4.7 must be revision-aware** (`TPM2_Sign` or `TPM2_SignDigest` per the TPM's revision, discovered through the capability query), and the no-padding raw RSA path of 4.8 depends on a decrypt key whose scheme is NULL with the call scheme NULL, which 185 does not deprecate as read |
 
 Corrections to earlier sections: the "emulate a smartcard" note is in P1 §37.2.7, not §37.2.6.6; the `noDA`
 requirement for a PIN Fail index (P1 §37.2.6.6, the TPM returns a failure if it is CLEAR) holds in the sections read.
 
 Still open after this pass: the PDF check of response-code and structure layouts (the extraction scrambles tables),
-Part 4's reference constants, the five session ambiguities (settled by simulator, D7), ECC sign+decrypt, the
+Part 4's reference constants, the session points of Q4 (simulator, D7), the
 certify-versus-external-object conflict, `TPM2_SignDigest`'s own text (not read), and the PC Client Platform TPM Profile.
 
 ## 13. Second fan-out (2026-12-15): verification, constants, SignDigest, command inventory
@@ -627,8 +645,8 @@ extraction, checked here against PDF glyph positions where stated, never against
   attribute cannot use `TPM2_Sign`. Part 0 deprecates `TPM2_Sign` and `TPM2_VerifySignature` in Version 185. The `sign`
   operation of 4.7 therefore chooses the command from the TPM's reported revision and treats a key whose scheme is NULL
   as not usable with `SignDigest` (agent inference, unconfirmed: simulator).
-- **ECC sign+decrypt (H).** Allowed only for an unrestricted key; deprecated in Version 185; the ECC parameter table does
-  not name the scheme for that case. Separate keys remain the default (section 12, Q2).
+- **ECC sign+decrypt (H).** Allowed only for an unrestricted key; deprecated in Version 185; the scheme must then be NULL
+  (Part 4 `SchemeChecks`; P1 Table 24). Separate keys remain the default (section 12, Q2).
 - **Certify (H).** Not a contradiction: P3 §18.2 names Load and CreatePrimary as ways to get a certifiable object and
   does not mention `TPM2_LoadExternal`; P1 §29.4 says an externally loaded object may be used in any command valid for
   its type, certification included. Later revisions repeat both unchanged. Settled by a simulator test, not by reading.
@@ -639,7 +657,9 @@ extraction, checked here against PDF glyph positions where stated, never against
   set bits, extend, undefine-special); vendor-dependent: `TPM2_SetAlgorithmSet`, `TPM2_GetTestResult` output, the field
   upgrade format; deprecated in 01.38 text: `TPM2_EncryptDecrypt` (use `EncryptDecrypt2`). The inventory is the work list of
   the "Command coverage" row; it is **not copied into this repository** because invariant 4 keeps specification text out,
-  and the command tables are re-read from the document when each command is built.
+  and the command tables are re-read from the document when each command is built. The count is of Rev 01.38: 01.59 adds
+  `TPM2_ACT_SetTimeout`, `TPM2_AC_GetCapability`, `TPM2_AC_Send`, `TPM2_Policy_AC_SendSelect`, `TPM2_CertifyX509`,
+  `TPM2_MAC` and `TPM2_MAC_Start`, which belong in the work list too.
   Source-text oddities recorded, not resolved: Rewrap's description and response table name its output differently;
   PolicyPassword is printed as extending with the AuthValue command code; two NV initialisation names differ; the
   PolicySigned/PolicySecret `expiration` description disagrees with the ticket rule in P3 §23.2.5. Parameter order was
@@ -660,11 +680,12 @@ Notes K to N in `tpm-keys-readnotes/`. Same caveats as sections 12 and 13.
 - **Error responses (K, P1 §18, §39.1, with L).** An error response is exactly ten octets: no-sessions tag, size, code; no
   handle, parameter or session area. A client reads the code first; the response HMAC and `rpHash` exist and are checked
   only on success, and `rpHash` is checked before response parameters are decrypted (derived from P1 §18.2, 18.6, 18.8,
-  19; Part 1 has no single sentence for the order). Whether the TPM rolls its session nonce after a failed command is not in
-  Part 1 (needs Part 3 and the reference code, `[open]`), so a session that saw a failure is treated as suspect and
-  re-established unless the simulator shows otherwise.
+  19; Part 1 has no single sentence for the order). The TPM does not roll its session nonce after a failed command:
+  a failed command updates no session or audit data (P3 §5.9; P1 §39.2), so by the text the session stays usable with the
+  same nonces. `session.rs` still poisons a session after any failure; whether to relax that is open (`operations.md` O3).
+  The resubmit rule and startup step named above are not in the design of `operations.md` (O4).
 - **Minimums (K, P1 §41, not resource-management guidance).** A TPM must be able to run a command with three sessions and
-  should support 64 concurrent sessions and two loaded transient objects; the design assumes no more than two loaded keys.
+  should support 64 concurrent sessions and needs two loaded objects (P1 §41.2, §41.3); the design assumes no more than two loaded keys.
 - **Primitives (L, P2 §4, §5, P3 §1 to 8).** Byte order is stated in P1 §7.1 (the octet at offset 0 is the most
   significant), not in Part 2; a list count is a 32-bit value; the session-type enumeration skips one value; a session handle
   type appears in prose but not in the handle-type table. The decoration legend of the Part 3 tables (`+`, `@`, `{NV}`, `{F}`,
@@ -682,7 +703,7 @@ Notes K to N in `tpm-keys-readnotes/`. Same caveats as sections 12 and 13.
   tables disagree on the interface-ID register width; some offsets in two tables are typos. Errata 4 (the CRB seize path)
   and 5 (a reserved offset) apply. **Evidence for D6**, from the agent's reading and not decided: a register-level protocol
   engine behind a caller-supplied memory-access trait is specified completely and needs no I/O of its own, so it fits the
-  core-has-no-I/O rule; discovering the base address, parsing the ACPI table and sharing the device with an OS driver are
+  core-has-no-I/O rule (D6 was decided on 2026-12-17: `tpmkit-tis` is in scope); discovering the base address, parsing the ACPI table and sharing the device with an OS driver are
   not specified in PTP and stay out of scope. Not read: interrupts (§6.6), the FIFO locality-usage table (§6.7), the SPI and
   I2C chapters, PTP 1.06.
 - **OS transports (N).** Linux resource-managed device: **no local source** (the kernel documentation under
@@ -711,9 +732,10 @@ tables when each is implemented, with the CSV as the cross-check, and a test fai
   three revisions), the command codes (116, 130 and 141 rows), the ECC curves (9, then 14), the capability categories and the
   property tags. Only four cells are unsure (wrapped classification cells of four algorithms in 01.38); no value is.
   **Across revisions no value changes for the same name**; later revisions only add (01.83: more hashes, symmetric and
-  signature modes, curves, the ACT capability and a block of commands; 185: post-quantum and KEM algorithms, further commands
-  including `SignDigest`, more capability categories, one property renamed at the same offset). Two 01.38 command codes are
-  reused by name in 01.83 (the MAC and HMAC commands) and are told apart by a dependency column. Consequence: the constants
+  signature modes, curves and further commands; ACT (capability and command), `TPM2_MAC` and `TPM2_MAC_Start` (sharing
+  codes with HMAC and HMAC_Start), `TPM2_CertifyX509` and the AC commands are already in 01.59; 185: post-quantum and KEM algorithms, further commands
+  including `SignDigest`, more capability categories, one property renamed at the same offset). The two command codes shared by the
+  MAC and HMAC commands are told apart by a dependency column. Consequence: the constants
   layer is **additive and revision-tagged**: each constant records the first revision that defines it, unknown values decode
   as data, and nothing is renamed silently (one algorithm is renamed in 185 with the same value).
 - **Structures (P).** The interface types with their allowed values and the error each returns (handle types return a value
@@ -760,7 +782,8 @@ fetcher, so **their facts are UNVERIFIED until re-read on the raw page or a loca
   response-code corrections; attribute-check and seed-value-size corrections; and in 185 a no-result error and a
   hash rule for schemes without a hash. Errata 1.16 supersedes Part 1 Annex C.5 for derived keys. The printed dates of
   errata 1.16 and v3 are August 2026. **Every cited fact of sections 4 to 8 is to be re-checked against this table
-  before its row is `[ok]`.** (The baseline is now 01.59, whose errata document is 1.8: section 17.)
+  before its row is `[ok]`.** (The baseline is now 01.59, whose errata document is 1.8: section 17. The items quoted here
+  from errata 1.16 are Rev 01.38 errata; the table for the baseline is errata 1.8, section 17.3.)
 - **Part 1 read (S).** The duplication wrapper equations, the sign/decrypt/restricted combination table (Table 24), the
   whole of policy mechanics (PolicyPCR with its update counter, tickets and timeouts, trial sessions), and context
   management (saved-context structure, context HMAC and encryption, the context-gap rule, eviction, incidental use of an
@@ -775,8 +798,8 @@ fetcher, so **their facts are UNVERIFIED until re-read on the raw page or a loca
   fresh directory. swtpm's data socket carries raw TPM bytes with a separate control protocol, so the two are different
   `tpmkit-sim` framings. The IBM simulator uses the same protocol family and serves one client. No Rust-native simulator
   was found. **Unverified:** dictionary-attack, clear, PIN Fail and policy behaviour on any simulator (only the commands'
-  presence was seen), Windows build, the licence texts. D7 stays open; the first thing a simulator must do is pass the
-  lockout and PIN Fail tests, and that is tested before it is adopted.
+  presence was seen), Windows build, the licence texts. D7 was decided on 2026-12-17 (section 9 item 3); the lockout and PIN Fail
+  tests still have to be run against the peer.
 - **Linux device (U).** There is no kernel documentation page for the device contract; the source on a GitHub mirror says:
   one command per write; a write fails if the previous response is unread; reads may be partial and an unread response is
   dropped after a timeout; non-blocking use queues the command; there is no cancel and no ioctl; the resource-managed device is
@@ -877,3 +900,15 @@ change, Part 1 clause 21, and sections 12 to 16 beyond the errors just listed. T
 Code findings from the same round concern `session.rs`, `framing.rs`, `commands.rs` and `handles.rs`; they are in notes W
 and X and are not design matters.
 The `session.rs`, `framing.rs`, `commands.rs` and `handles.rs` findings were acted on later the same day.
+
+## 19. Corrections applied from the later read notes (2026-12-25)
+
+- Sections 2, 4, 5 and 6 now follow the code and `operations.md` where they differ: `alloc`, the `Crypto` trait, the
+  Name input of public-key export, the checks `sign` makes, how a password is named, parameter encryption, no resend and
+  the wipe of secrets.
+- Sections 2.2, 4.5, 6.2, 9, 10, 11, 14 and 16 record the owner decisions of `ROADMAP.md` instead of treating them as open.
+- Section 8 matches `cardkit` `claude/piv-applet` and the command layer that exists, and takes the PIV and platform
+  profile facts from SP 800-73-5, SP 800-78-5 and PTP 1.07.
+- Sections 12 to 16 are corrected for Rev 01.59 where sections 17 and 18 had not: ECC sign and decrypt, the session
+  equations, the old PIN index erratum, a seed change, certification of an external object, commands new in 01.59,
+  nonces after a failed command and the errata table in force.
