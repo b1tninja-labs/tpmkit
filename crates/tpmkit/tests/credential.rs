@@ -193,6 +193,16 @@ fn duplicate_refuses_a_password() {
         CredentialError::PolicySessionRequired
     );
     assert_eq!(out, [0u8; 256]);
+    // nor an HMAC session: the `DUP` role takes a policy session only
+    let hmac = tpmkit::framing::AuthorizationCommand {
+        session_handle: 0x0200_0000,
+        ..sessions[0].block()
+    };
+    assert_eq!(
+        command.build(&mut out, &[hmac], &limits()).unwrap_err(),
+        CredentialError::PolicySessionRequired
+    );
+    assert_eq!(out, [0u8; 256]);
     assert_eq!(
         command.build(&mut out, &[], &limits()).unwrap_err(),
         CredentialError::Object(ObjectError::MissingAuthorization {

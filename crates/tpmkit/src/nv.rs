@@ -45,8 +45,9 @@
 //! Attribute combinations, data sizes against `dataSize`, the authValue size against `nameAlg`, locks and hierarchy
 //! enables are sent as given; the TPM checks them and answers a code that [`crate::commands::TpmError`] classifies. For
 //! a `TPM2_NV_WriteLock` or `ReadLock` of an already locked Index with improper authorization, errata 1.8 3.1.1 allows
-//! either success or `TPM_RC_NV_AUTHORIZATION`. The one thing refused here is a password for the `ADMIN` authorization of
-//! `NV_UndefineSpaceSpecial` and `NV_ChangeAuth`, which needs a policy session (31.5, 31.15). The response HMAC of
+//! either success or `TPM_RC_NV_AUTHORIZATION`. The one thing refused here is anything but a policy session, a
+//! password or an HMAC session alike, for the `ADMIN` authorization of `NV_UndefineSpaceSpecial` and `NV_ChangeAuth`
+//! (31.5, 31.15). The response HMAC of
 //! `NV_ChangeAuth` uses `newAuth` ([`crate::session`] does that); that of `NV_UndefineSpaceSpecial` uses the Empty
 //! Buffer for the Index, whose policy session this crate does not build. No simulator or TPM has been used.
 

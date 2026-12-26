@@ -588,7 +588,7 @@ fn change_auth_with_an_encrypted_new_value() {
     )
     .unwrap();
     assert_eq!(protected.parameters.len(), c.parameters().len());
-    assert_ne!(protected.parameters, c.parameters());
+    assert_ne!(protected.parameters.expose(), c.parameters());
     let blocks = [protected.authorizations[0].block()];
     let mut out = [0u8; 256];
     let n = build_command(
@@ -597,12 +597,12 @@ fn change_auth_with_an_encrypted_new_value() {
         c.code(),
         &[c.handle()],
         &blocks,
-        &protected.parameters,
+        protected.parameters.expose(),
         &limits().command.framing,
     )
     .unwrap();
     let view = parse_command(&out[..n], 1, &limits().command.framing).unwrap();
-    assert_eq!(view.parameters, protected.parameters);
+    assert_eq!(view.parameters, protected.parameters.expose());
 
     // the response key is the new value in the clear, although it went out encrypted
     let reply = session_reply(b"new-auth", c.code(), blocks[0].nonce, blocks[0].attributes);

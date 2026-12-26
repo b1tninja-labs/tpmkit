@@ -81,6 +81,11 @@ impl SecretBytes {
         &self.0
     }
 
+    /// The secret bytes, to change in place. The length cannot change, so nothing is left behind by growth.
+    pub(crate) fn expose_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+
     /// Length in bytes.
     #[must_use]
     pub fn len(&self) -> usize {

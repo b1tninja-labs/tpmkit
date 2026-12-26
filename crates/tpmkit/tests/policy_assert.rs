@@ -347,6 +347,17 @@ fn policy_secret_command_bytes_and_its_authorization() {
         ),
         Err(PolicyError::AuthorizationRequired.into())
     );
+    assert_eq!(
+        build_policy_secret(
+            &mut out,
+            Handle(0x4000_000B),
+            handle(),
+            &qualifiers(),
+            &[password()[0], password()[0]],
+            &limits()
+        ),
+        Err(PolicyError::ExtraAuthorization.into())
+    );
 }
 
 #[test]
@@ -475,6 +486,17 @@ fn policy_authorize_nv_has_three_handles_and_no_parameters() {
             &limits()
         ),
         Err(PolicyError::AuthorizationRequired.into())
+    );
+    assert_eq!(
+        build_policy_authorize_nv(
+            &mut out,
+            Handle(0x4000_0001),
+            index,
+            handle(),
+            &[password()[0], password()[0]],
+            &limits()
+        ),
+        Err(PolicyError::ExtraAuthorization.into())
     );
 }
 

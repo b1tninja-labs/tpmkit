@@ -215,6 +215,19 @@ fn commands_are_refused_without_the_authorization_the_table_asks() {
         build_ac_send(&mut o, object(), owner, ac(), &[], &[pw, pw], &l),
         policy
     );
+    // an HMAC session is not a policy session either
+    let hmac = AuthorizationCommand {
+        session_handle: 0x0200_0000,
+        ..POLICY
+    };
+    assert_eq!(
+        build_field_upgrade_start(&mut o, object(), &[], &signature(), &[hmac], &l),
+        policy
+    );
+    assert_eq!(
+        build_ac_send(&mut o, object(), owner, ac(), &[], &[hmac, pw], &l),
+        policy
+    );
     assert_eq!(
         build_field_upgrade_start(&mut o, object(), &[], &Signature::Null, &[POLICY], &l),
         Err(PlatformError::NullSignature)

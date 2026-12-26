@@ -53,13 +53,16 @@
 //!   Part 3 23.4 and 23.2.5 disagree (`docs/design/tpm-keys.md` section 16).
 //!
 //! The wire builders write no authorization HMAC: a command that needs an authorization (`TPM2_PolicyNV`) takes the finished
-//! [`AuthorizationCommand`] blocks from the caller. Errors carry codes, counts and sizes, never digests of secrets or
+//! [`AuthorizationCommand`] blocks from the caller. Every policy builder, here and in [`crate::policy_assert`] and
+//! [`crate::policy_state`], refuses a password block beyond the handles that need authorization
+//! ([`PolicyError::ExtraAuthorization`]). Errors carry codes, counts and sizes, never digests of secrets or
 //! command bytes.
 
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
+use crate::auth::has_extra_password;
 use crate::commands::{CommandLimits, PcrSelection, ResponseError, success_response};
 use crate::constants::{Alg, CommandCode, EaOperand, SessionType};
 use crate::crypto::{Crypto, CryptoError, MAX_DIGEST_SIZE};
@@ -114,6 +117,8 @@ pub enum PolicyError {
     OrNoMatch,
     /// A command that needs an authorization block was given none.
     AuthorizationRequired,
+    /// A password block beyond the handles that need authorization: a password only authorizes (Part 1 19.4).
+    ExtraAuthorization,
     /// The TPM's `policyDigest` differs from the one computed here.
     DigestMismatch {
         /// Octets in the client digest.
@@ -185,6 +190,7 @@ impl fmt::Display for PolicyError {
             ),
             Self::OrNoMatch => f.write_str("the current policyDigest is not on the PolicyOR list"),
             Self::AuthorizationRequired => f.write_str("the command needs an authorization block"),
+            Self::ExtraAuthorization => f.write_str("a password that authorizes no handle"),
             Self::DigestMismatch {
                 client_len,
                 tpm_len,
@@ -535,7 +541,8 @@ impl PolicySession {
     ) -> Result<(), PolicyError> {
         if self.kind == SessionKind::Real {
             if let (Some(recorded), Some(current)) = (self.pcr_update_counter, pcr_update_counter) {
-                if recorded != current {
+                // zero is "not set" (Part 3 23.7, `session->pcrCounter != 0`)
+                if recorded != 0 && recorded != current {
                     return Err(PolicyError::PcrChanged { recorded, current });
                 }
             }
@@ -748,6 +755,22 @@ impl PolicySession {
 // Wire bytes
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// Refuse a password that authorizes no handle. `PolicySecret`, `PolicyNV` and `PolicyAuthorizeNV` authorize their
+/// first handle; no other policy command built here authorizes any (Part 4, the command attributes).
+pub(crate) fn refuse_extra_password(
+    code: CommandCode,
+    authorizations: &[AuthorizationCommand<'_>],
+) -> Result<(), PolicyError> {
+    let required = usize::from(matches!(
+        code,
+        CommandCode::POLICY_SECRET | CommandCode::POLICY_NV | CommandCode::POLICY_AUTHORIZE_NV
+    ));
+    if has_extra_password(authorizations, required) {
+        return Err(PolicyError::ExtraAuthorization);
+    }
+    Ok(())
+}
+
 /// Frame a command whose only handle is the policy session. With no authorization blocks the tag is
 /// `TPM_ST_NO_SESSIONS`; with some (an audit, decrypt or encrypt session, per the tag rows of the tables) it is
 /// `TPM_ST_SESSIONS`.
@@ -759,6 +782,7 @@ pub(crate) fn frame(
     parameters: &[u8],
     limits: &CommandLimits,
 ) -> Result<usize, PolicyError> {
+    refuse_extra_password(code, authorizations)?;
     let tag = if authorizations.is_empty() {
         SessionsTag::NoSessions
     } else {

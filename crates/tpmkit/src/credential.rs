@@ -45,9 +45,9 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::auth::{PasswordAuthorization, PasswordCommand, has_extra_password};
-use crate::constants::{Alg, CommandCode, PermanentHandle};
+use crate::constants::{Alg, CommandCode};
 use crate::framing::{AuthorizationCommand, SessionsTag, SuccessResponse, build_command};
-use crate::handles::{MAX_NAME_SIZE, Name, PermanentValueHandle};
+use crate::handles::{MAX_NAME_SIZE, Name, PermanentValueHandle, PolicySessionHandle};
 use crate::marshal::{Limit, MarshalError, Reader, Writer};
 use crate::object::{ObjectError, ObjectHandle, ObjectLimits};
 use crate::secret::SecretBytes;
@@ -86,7 +86,8 @@ pub enum CredentialError {
     /// As for any object command: framing, a size outside its limit, a response that does not parse, a wrong count of
     /// authorizations.
     Object(ObjectError),
-    /// A password was given for the `DUP` authorization of `Duplicate`, which needs a policy session.
+    /// Something other than a policy session (a password or an HMAC session) was given for the `DUP` authorization of
+    /// `Duplicate`.
     PolicySessionRequired,
 }
 
@@ -412,7 +413,8 @@ impl CredentialCommand {
     /// octets written. What is written may hold secrets; the buffer is the caller's to wipe.
     ///
     /// # Errors
-    /// [`CredentialError::PolicySessionRequired`] for a password in the `DUP` position, and [`CredentialError::Object`]
+    /// [`CredentialError::PolicySessionRequired`] for a block in the `DUP` position that is not a policy session, and
+    /// [`CredentialError::Object`]
     /// for too few authorizations, a password beyond the handles that need one, or a command that does not frame.
     pub fn build(
         &self,
@@ -424,10 +426,11 @@ impl CredentialCommand {
         if has_extra_password(authorizations, self.required) {
             return Err(self.extra(authorizations.len()));
         }
+        // `DUP` role: a policy session and nothing else (Part 3 13.1; Part 4 `IsPolicySessionRequired`).
         if self.code == CommandCode::DUPLICATE
             && authorizations
                 .first()
-                .is_some_and(|a| a.session_handle == PermanentHandle::RS_PW.raw())
+                .is_some_and(|a| PolicySessionHandle::new(a.session_handle).is_err())
         {
             return Err(CredentialError::PolicySessionRequired);
         }

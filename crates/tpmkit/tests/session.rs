@@ -1545,7 +1545,10 @@ fn the_protected_path_takes_the_new_auth_value_for_the_response_hmac_and_session
     )
     .unwrap();
     let nonce = protected.authorizations[0].block().nonce.to_vec();
-    assert_ne!(protected.parameters, params);
+    assert_ne!(protected.parameters.expose(), params);
+    // held as a secret: wiped on drop (the type) and not printed
+    let held: &tpmkit::secret::SecretBytes = &protected.parameters;
+    assert!(format!("{held:?}").contains("redacted"));
     let new_tpm = [0x7B; 32];
     let mut data = b"plain".to_vec();
     xor_obfuscate(

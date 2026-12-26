@@ -105,6 +105,24 @@ fn commands_without_parameters_and_with_one_octet() {
 }
 
 #[test]
+fn a_password_is_refused_where_no_handle_is_authorized() {
+    // Part 1 19.4: a password only authorizes a handle, and the policy session here is not authorized.
+    let l = CommandLimits::unbounded();
+    let password = tpmkit::framing::AuthorizationCommand {
+        session_handle: 0x4000_0009,
+        nonce: &[],
+        attributes: 1,
+        hmac: b"pw",
+    };
+    let mut out = [0u8; 128];
+    assert_eq!(
+        build_policy_restart(&mut out, handle(), &[password], &l),
+        Err(PolicyError::ExtraAuthorization)
+    );
+    assert_eq!(out, [0u8; 128]);
+}
+
+#[test]
 fn commands_with_sized_parameters() {
     let l = CommandLimits::unbounded();
     let s = handle();

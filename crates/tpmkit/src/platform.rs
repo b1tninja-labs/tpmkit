@@ -46,7 +46,7 @@ use crate::constants::{Alg, CommandCode, PermanentHandle};
 use crate::framing::{
     AuthorizationCommand, FramingError, SessionsTag, SuccessResponse, build_command,
 };
-use crate::handles::{AcHandle, NvIndexHandle, PermanentValueHandle};
+use crate::handles::{AcHandle, NvIndexHandle, PermanentValueHandle, PolicySessionHandle};
 use crate::marshal::{Limit, MarshalError, Reader, Writer};
 use crate::object::ObjectHandle;
 use crate::operate::hash_digest_size;
@@ -202,10 +202,13 @@ fn frame(
     )?)
 }
 
-/// Refuse a password as the first authorization.
-fn refuse_first_password(authorizations: &[AuthorizationCommand<'_>]) -> Result<(), PlatformError> {
+/// Refuse anything but a policy session as the first authorization: the `DUP` role, and the `ADMIN` role of a permanent
+/// handle (Part 4 `IsPolicySessionRequired`).
+fn require_first_policy_session(
+    authorizations: &[AuthorizationCommand<'_>],
+) -> Result<(), PlatformError> {
     match authorizations.first() {
-        Some(a) if a.session_handle == PermanentHandle::RS_PW.raw() => {
+        Some(a) if PolicySessionHandle::new(a.session_handle).is_err() => {
             Err(PlatformError::PolicySessionRequired)
         }
         _ => Ok(()),
@@ -373,7 +376,7 @@ pub fn field_upgrade_start_parameters(
 /// `key_handle` is the loaded vendor authorization key and needs no authorization.
 ///
 /// # Errors
-/// As [`field_upgrade_start_parameters`], [`PlatformError::PolicySessionRequired`] for a password,
+/// As [`field_upgrade_start_parameters`], [`PlatformError::PolicySessionRequired`] when `authorization` is not a policy session,
 /// [`PlatformError::MissingAuthorization`], [`PlatformError::ExtraAuthorization`] or a framing error.
 pub fn build_field_upgrade_start(
     out: &mut [u8],
@@ -383,7 +386,7 @@ pub fn build_field_upgrade_start(
     authorizations: &[AuthorizationCommand<'_>],
     limits: &PlatformLimits,
 ) -> Result<usize, PlatformError> {
-    refuse_first_password(authorizations)?;
+    require_first_policy_session(authorizations)?;
     let parameters = field_upgrade_start_parameters(fu_digest, manifest_signature, limits)?;
     frame(
         out,
@@ -668,7 +671,7 @@ pub fn ac_send_parameters(
 /// whose policy command code is `TPM_CC_AC_Send`, then that of `authorizer` (`USER`).
 ///
 /// # Errors
-/// As [`ac_send_parameters`], [`PlatformError::PolicySessionRequired`] for a password on `send_object`,
+/// As [`ac_send_parameters`], [`PlatformError::PolicySessionRequired`] when the block of `send_object` is not a policy session,
 /// [`PlatformError::MissingAuthorization`], [`PlatformError::ExtraAuthorization`] or a framing error.
 pub fn build_ac_send(
     out: &mut [u8],
@@ -679,7 +682,7 @@ pub fn build_ac_send(
     authorizations: &[AuthorizationCommand<'_>],
     limits: &PlatformLimits,
 ) -> Result<usize, PlatformError> {
-    refuse_first_password(authorizations)?;
+    require_first_policy_session(authorizations)?;
     let parameters = ac_send_parameters(ac_data_in, limits)?;
     frame(
         out,

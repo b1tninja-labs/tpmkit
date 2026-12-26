@@ -412,15 +412,15 @@ fn one_session_encrypts_the_command_and_decrypts_the_response() {
             2..39,
             model_encrypt(sym, &value, &caller, &m.nonce_tpm, &plain[2..39]),
         );
-        assert_eq!(sent.parameters, wire, "{sym:?}");
-        assert_ne!(sent.parameters[2..39], plain[2..39]);
+        assert_eq!(sent.parameters.expose(), wire, "{sym:?}");
+        assert_ne!(sent.parameters.expose()[2..39], plain[2..39]);
         assert_eq!(
-            sent.parameters[..2],
+            sent.parameters.expose()[..2],
             plain[..2],
             "the size stays in the clear"
         );
         assert_eq!(
-            sent.parameters[39..],
+            sent.parameters.expose()[39..],
             plain[39..],
             "only the first parameter"
         );
@@ -468,12 +468,12 @@ fn session_value_takes_the_auth_value_of_a_bound_entity_and_not_of_an_additional
     let block = sent.authorizations[0].block();
     let value = [&m.key[..], AUTH_STRIPPED].concat();
     let cipher = model_xor(&value, block.nonce, &m.nonce_tpm, &plain[2..39]);
-    assert_eq!(sent.parameters[2..39], cipher);
+    assert_eq!(sent.parameters.expose()[2..39], cipher);
     assert_eq!(
         block.hmac,
         &model_command_hmac(
             &m.key,
-            &sent.parameters,
+            sent.parameters.expose(),
             block.nonce,
             &m.nonce_tpm,
             &[],
@@ -491,14 +491,14 @@ fn session_value_takes_the_auth_value_of_a_bound_entity_and_not_of_an_additional
     .unwrap();
     let block = sent.authorizations[0].block();
     assert_eq!(
-        sent.parameters[2..39],
+        sent.parameters.expose()[2..39],
         model_xor(&m.key, block.nonce, &m.nonce_tpm, &plain[2..39])
     );
     assert_eq!(
         block.hmac,
         &model_command_hmac(
             &m.key,
-            &sent.parameters,
+            sent.parameters.expose(),
             block.nonce,
             &m.nonce_tpm,
             &[],
@@ -532,7 +532,7 @@ fn the_first_authorization_hmac_binds_the_decrypt_and_encrypt_sessions() {
     let blocks: Vec<_> = sent.authorizations.iter().map(|b| b.block()).collect();
     let extra = [&dec.nonce_tpm[..], &enc.nonce_tpm].concat();
     let key = [&first.key[..], AUTH_STRIPPED].concat();
-    let wire = &sent.parameters;
+    let wire = &sent.parameters.expose();
     assert_eq!(
         blocks[0].hmac,
         &model_command_hmac(&key, wire, blocks[0].nonce, &first.nonce_tpm, &extra, 0x01)[..]
@@ -606,7 +606,7 @@ fn an_extra_nonce_goes_in_once_and_never_for_the_first_session_itself() {
         b.hmac,
         &model_command_hmac(
             &key,
-            &sent.parameters,
+            sent.parameters.expose(),
             b.nonce,
             &first.nonce_tpm,
             &both.nonce_tpm,
@@ -631,7 +631,7 @@ fn an_extra_nonce_goes_in_once_and_never_for_the_first_session_itself() {
         b.hmac,
         &model_command_hmac(
             &key,
-            &sent.parameters,
+            sent.parameters.expose(),
             b.nonce,
             &first.nonce_tpm,
             &enc.nonce_tpm,
@@ -656,7 +656,7 @@ fn an_extra_nonce_goes_in_once_and_never_for_the_first_session_itself() {
         b.hmac,
         &model_command_hmac(
             &dec.key,
-            &sent.parameters,
+            sent.parameters.expose(),
             b.nonce,
             &dec.nonce_tpm,
             &[],
@@ -688,7 +688,7 @@ fn the_knobs_change_what_is_sent() {
     let caller = sent.authorizations[0].block().nonce.to_vec();
     let value = [&m.key[..], AUTH].concat();
     assert_eq!(
-        sent.parameters[2..39],
+        sent.parameters.expose()[2..39],
         model_xor(&value, &caller, &m.nonce_tpm, &plain[2..39])
     );
 
@@ -827,7 +827,7 @@ fn refusals_leave_every_session_ready() {
         &mut [entry(&mut x, authorization(&a), true, false)],
     )
     .unwrap();
-    assert_eq!(sent.parameters, [0, 0]);
+    assert_eq!(sent.parameters.expose(), [0, 0]);
 
     // the single-session path cannot encrypt
     let mut crypto = TestCrypto::new();
@@ -1121,4 +1121,26 @@ fn every_unsized_first_parameter_of_part_3_refuses_parameter_encryption() {
             "{code:?} decrypt={decrypt}"
         );
     }
+}
+
+/// Without a `decrypt` session the parameters of the result are the clear ones (a new `authValue` for some commands), so
+/// they are held as a secret, which is wiped on drop and does not print.
+#[test]
+fn parameters_left_in_the_clear_are_held_as_a_secret() {
+    let k = knobs();
+    let mut x = session(1, SessionSymmetric::Xor { hash: Alg::SHA256 });
+    let a = AuthValue::from_raw(b"a".to_vec());
+    let canary = tpm2b(b"new-auth-canary");
+    let sent = send(
+        &canary,
+        k,
+        &mut [entry(&mut x, authorization(&a), false, false)],
+    )
+    .unwrap();
+    let held: &tpmkit::secret::SecretBytes = &sent.parameters;
+    assert_eq!(held.expose(), &canary[..]);
+    assert_eq!(
+        format!("{held:?}"),
+        format!("SecretBytes(<redacted>, len {})", canary.len())
+    );
 }

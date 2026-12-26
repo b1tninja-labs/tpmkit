@@ -67,16 +67,16 @@ fn every_refusal_of_the_table_is_rejected_wherever_it_points() {
             assert_eq!(of(raw), Error::Rejected(tpm(raw)), "{raw:#x}");
         }
     }
-    // NV_SPACE, NV_DEFINED, SESSION_HANDLES.
-    for raw in [0x14B, 0x14C, 0x905] {
+    // NV_SPACE, NV_DEFINED.
+    for raw in [0x14B, 0x14C] {
         assert_eq!(of(raw), Error::Rejected(tpm(raw)), "{raw:#x}");
     }
 }
 
 #[test]
 fn exhaustion_no_result_and_the_rest_are_told_apart() {
-    // OBJECT_MEMORY, SESSION_MEMORY, MEMORY, OBJECT_HANDLES.
-    for raw in [0x902, 0x903, 0x904, 0x906] {
+    // OBJECT_MEMORY, SESSION_MEMORY, MEMORY, SESSION_HANDLES, OBJECT_HANDLES.
+    for raw in [0x902, 0x903, 0x904, 0x905, 0x906] {
         assert_eq!(of(raw), Error::Exhausted(tpm(raw)), "{raw:#x}");
     }
     assert_eq!(of(0x154), Error::NoResult(tpm(0x154)));

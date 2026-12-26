@@ -296,6 +296,52 @@ fn sensitive_create_is_never_shown() {
 }
 
 #[test]
+fn a_protected_command_holds_clear_parameters_as_a_secret() {
+    let mut crypto = CanaryKey(TestCrypto::new());
+    let auth = canary_auth();
+    let limits = CommandLimits::unbounded();
+    let knobs = SessionKnobs {
+        kdf_bind_auth: AuthTrim::Strip,
+        empty_key_hmac: EmptyKeyHmac::Compute,
+    };
+    let params = StartParameters {
+        session_type: SessionType::HMAC,
+        auth_hash: Alg::SHA256,
+        bind: Bind::None,
+        salt: Salt::None,
+    };
+    let start = SessionStart::new(&mut crypto, knobs, &params, 32).unwrap();
+    let mut session = start.finish(&crypto, &start_response(), &limits).unwrap();
+    // No decrypt session: the parameters of the result are the clear ones.
+    let protected = tpmkit::session::authorize_command(
+        &mut crypto,
+        tpmkit::session::ParameterKnobs {
+            session_value_auth: AuthTrim::Strip,
+            xor_hash: tpmkit::session::XorHash::SessionHash,
+            cfb_segment_bits: 128,
+        },
+        &CommandParts {
+            code: CommandCode::CREATE,
+            names: &[],
+            parameters: CANARY,
+        },
+        &mut [tpmkit::session::SessionEntry {
+            session: &mut session,
+            role: SessionRole::Authorization {
+                auth_value: &auth,
+                target: AuthTarget::OtherEntity,
+            },
+            attributes: SessionAttributes::NONE.with_continue_session(true),
+            nonce_len: 32,
+        }],
+    )
+    .unwrap();
+    assert_eq!(protected.parameters.expose(), CANARY);
+    debug_is_clean(&protected);
+    debug_is_clean(&protected.parameters);
+}
+
+#[test]
 fn session_salt_keys_and_parameters_are_never_shown() {
     let mut crypto = CanaryKey(TestCrypto::new());
     let auth = canary_auth();
@@ -1032,6 +1078,7 @@ const SECRET_HOLDERS: &[&str] = &[
     "RsaEncryptRequest",
     "CommitRequest",
     "KeyBlob",
+    "ProtectedCommand",
 ];
 
 struct Item {
