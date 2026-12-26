@@ -9,8 +9,10 @@
 //!
 //! * One `write` is one whole command, of at most [`MAX_MESSAGE`] octets. The remainder of a short write cannot be
 //!   sent: a second `write` is a new command.
-//! * A blocking `write` returns after the TPM has answered. The response may then be read in pieces; a `read` with
-//!   nothing left returns 0.
+//! * A blocking `write` returns after the TPM has answered. The response is then read with a buffer of
+//!   [`MAX_MESSAGE`] octets, and again for any rest; a `read` with nothing left returns 0. The source read allows a
+//!   response to be taken in pieces; whether older kernels do is not verified here, and the full-size first read does
+//!   not depend on it.
 //! * There is no cancel and, with `std` alone, no deadline: an exchange blocks until the kernel finishes the command or
 //!   gives up on it itself. The file must be in blocking mode; `poll` is not used.
 //! * The kernel resubmits a command answered "retry" or "testing" itself, so there is no retry loop here.

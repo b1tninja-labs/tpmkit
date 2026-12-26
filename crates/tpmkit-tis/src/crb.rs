@@ -190,6 +190,9 @@ impl<R: Registers, C: Clock> Crb<R, C> {
             this.status()?;
             Ok((start & START == 0).then_some(()))
         }
+        // A Cancel left set, by firmware or by an exchange that lost the locality before clearing it, would cancel
+        // this command on some TPMs (PTP 6.5.3.8, informative).
+        self.write(CTRL_CANCEL, 0)?;
         self.write(CTRL_START, START)?;
         if self.wait(self.timeouts.command, done)?.is_some() {
             return Ok(());

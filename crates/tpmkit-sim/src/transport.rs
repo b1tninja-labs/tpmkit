@@ -18,7 +18,8 @@ pub struct SimConfig {
     pub connect_timeout: Duration,
     /// Longest time one whole exchange (or one signal and its acknowledgement) may take, writing the request and
     /// reading the reply together. It is a deadline for the exchange, not a timeout per `read` call, so a peer that
-    /// trickles octets cannot extend it. Must be nonzero.
+    /// trickles octets cannot extend it. Must be nonzero. A value too large for the clock to hold is taken as
+    /// [`u32::MAX`] seconds.
     pub io_timeout: Duration,
     /// Longest command sent and longest reply accepted, in octets. A declared reply size above it is refused
     /// before anything is allocated for it.
@@ -62,8 +63,8 @@ pub enum SimError {
         capacity: usize,
     },
     /// An earlier exchange or signal on this connection failed part-way (timeout, short read, close, an I/O
-    /// error or a refused declared size), so unread or half-sent octets may be on the stream and the next reply
-    /// could belong to an older request. The connection is refused for reuse; connect again.
+    /// error, a refused declared size or a non-zero command acknowledgement), so unread or half-sent octets may be
+    /// on the stream and the next reply could belong to an older request. The connection is refused for reuse; connect again.
     Poisoned,
 }
 
@@ -187,14 +188,17 @@ impl SimTransport {
         if self.platform_poisoned {
             return Err(SimError::Poisoned);
         }
-        let deadline = Instant::now() + self.config.io_timeout;
+        let deadline = deadline_after(self.config.io_timeout);
         let r = (|| {
             write_all_by(&mut self.platform, &frame::signal_frame(signal), deadline)?;
             let ack = read_array::<4>(&mut self.platform, deadline)?;
             frame::check_ack(ack)?;
             Ok(())
         })();
-        if r.as_ref().err().is_some_and(|e| !keeps_sync(e)) {
+        if r.as_ref()
+            .err()
+            .is_some_and(|e| !matches!(e, SimError::Frame(FrameError::AckNotZero { .. })))
+        {
             self.platform_poisoned = true;
             let _ = self.platform.shutdown(std::net::Shutdown::Both);
         }
@@ -218,12 +222,11 @@ impl SimTransport {
     }
 }
 
-/// Errors after which the whole reply was consumed, so the stream is still aligned on a request boundary.
-fn keeps_sync(e: &SimError) -> bool {
-    matches!(
-        e,
-        SimError::ResponseTooLong { .. } | SimError::Frame(FrameError::AckNotZero { .. })
-    )
+/// `timeout` from now. `Instant` addition panics on overflow, so a timeout the clock cannot hold is shortened.
+fn deadline_after(timeout: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(timeout)
+        .unwrap_or_else(|| now + Duration::from_secs(u64::from(u32::MAX)))
 }
 
 /// Time left before `deadline`, as a timeout for one socket call; `TimedOut(step)` when none is left.
@@ -321,19 +324,25 @@ impl Transport for SimTransport {
 
     /// One command and its reply, all within one `io_timeout` deadline.
     ///
-    /// After any failure that leaves octets unread or unsent (timeout, close, I/O error, a declared reply size
-    /// above `max_frame`) the command connection is poisoned and every later call returns
-    /// [`SimError::Poisoned`]. A command refused before anything was sent, a reply too long for `response`
-    /// (the whole reply is drained) and a non-zero acknowledgement leave it usable. A simulator that is powered
-    /// off answers every command with an empty reply, which this returns as `Ok(0)`.
+    /// After any failure that may leave octets unread or unsent (timeout, close, I/O error, a declared reply size
+    /// above `max_frame`, a non-zero acknowledgement) the command connection is poisoned and every later call
+    /// returns [`SimError::Poisoned`]. A command refused before anything was sent and a reply too long for
+    /// `response` (the whole reply is drained) leave it usable. A simulator that is powered off answers every
+    /// command with an empty reply, which this returns as `Ok(0)`.
     fn exchange(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, SimError> {
         if self.command_poisoned {
             return Err(SimError::Poisoned);
         }
-        let deadline = Instant::now() + self.config.io_timeout;
+        let deadline = deadline_after(self.config.io_timeout);
         let mut sent = false;
         let r = self.exchange_inner(command, response, deadline, &mut sent);
-        if sent && r.as_ref().err().is_some_and(|e| !keeps_sync(e)) {
+        // Only a reply too long for the caller's buffer, drained and acknowledged with zero, is known to leave the
+        // stream on a request boundary. A non-zero acknowledgement may be surplus reply octets.
+        if sent
+            && r.as_ref()
+                .err()
+                .is_some_and(|e| !matches!(e, SimError::ResponseTooLong { .. }))
+        {
             self.command_poisoned = true;
             let _ = self.command.shutdown(std::net::Shutdown::Both);
         }

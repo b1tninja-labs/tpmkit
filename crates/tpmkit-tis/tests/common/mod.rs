@@ -550,6 +550,11 @@ impl Registers for FakeCrb {
                     self.start = true;
                     self.state = State::Execution;
                     self.left = self.exec_polls;
+                    // A TPM that goes on cancelling while the field is set (PTP 6.5.3.8).
+                    if self.cancel != 0 {
+                        self.response = message(CANCELLED, &[]);
+                        self.complete();
+                    }
                     if self.seize_on_start {
                         self.active = Some(4);
                     }

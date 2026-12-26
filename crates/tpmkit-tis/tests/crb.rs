@@ -57,6 +57,14 @@ fn a_command_over_its_time_is_cancelled_and_cancel_cleared() {
 }
 
 #[test]
+fn a_cancel_left_set_by_someone_else_is_cleared_before_start() {
+    let mut device = FakeCrb::replying(reply());
+    device.cancel = 1;
+    assert_eq!(run(&mut device).0, Ok(reply()));
+    assert_left_clean(&device);
+}
+
+#[test]
 fn a_command_that_will_not_cancel_is_aborted_by_relinquishing() {
     let mut device = FakeCrb::replying(reply());
     device.never_completes = true;

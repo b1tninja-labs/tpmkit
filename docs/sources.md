@@ -253,6 +253,19 @@ for that command. Reading only that code, a virtual handle reaches the TPM untra
 until the file is closed; this is an inference until run. Also unread: bus-driver errnos, suspend behaviour, device
 permissions, and whether a kernel older or newer than this commit differs.
 
+**Older kernels (2026-12-25).** A review of the crate reported, from a relayed web fetch, that before kernel 5.0 the
+first `read` discards whatever it did not return. That was not re-read: `primarysource`'s `linuxsrc` does not serve
+`drivers/char/tpm/tpm-dev-common.c` (nothing under `drivers/char/tpm` is imported, and the path is not in its
+catalogue), so it is not stated here as a fact about any kernel. The transport no longer depends on the answer: its
+first read asks for the whole 4096-octet buffer, and it reads again only if the response is not yet complete
+(`a_device_that_discards_the_rest_after_one_read_gives_the_whole_response`, fake device).
+
+**CRB Cancel (2026-12-25, `tpmkit-tis`).** `tcg` collection, `ptp-1.07` 6.5.3.8 and Table 43. The informative comment
+says some TPM implementations go on cancelling until software clears the field, and that clearing it unconditionally
+works with any of them; the transport therefore writes 0 before every Start. Numbered item 2 also says a TPM SHOULD
+ignore writes to the field outside Command Execution, so the remedy rests on the informative text. Constructed register
+model only, no TPM.
+
 ## Kernel TPM documentation and TBS documentation: what is available (2026-12-25)
 
 **Linux.** `primarysource`'s `linuxdoc` corpus (on disk, `D:\reference\linuxdoc`, tag v6.6, commit

@@ -59,7 +59,8 @@ pub enum TpmrmError {
         /// Octets read.
         received: usize,
     },
-    /// The response declares a size shorter than a header or longer than [`MAX_MESSAGE`].
+    /// The response declares a size shorter than a header, longer than [`MAX_MESSAGE`], or less than what one read
+    /// returned.
     BadResponseSize {
         /// The declared size.
         declared: u32,
@@ -178,22 +179,42 @@ impl<D: Read + Write> TpmrmTransport<D> {
     }
 }
 
-/// Fill `buf`, however many reads that takes. `before` counts the response octets already read.
-fn read_full<D: Read>(device: &mut D, buf: &mut [u8], before: usize) -> Result<(), TpmrmError> {
-    let mut got = 0;
-    while got < buf.len() {
-        match device.read(&mut buf[got..]) {
-            Ok(0) => {
-                return Err(TpmrmError::Truncated {
-                    received: before + got,
-                });
-            }
-            Ok(n) => got += n,
+/// One `read`, repeated when interrupted. `got` counts the response octets already read; nothing more to read is
+/// [`TpmrmError::Truncated`].
+fn read_some<D: Read>(device: &mut D, buf: &mut [u8], got: usize) -> Result<usize, TpmrmError> {
+    loop {
+        match device.read(buf) {
+            Ok(0) => return Err(TpmrmError::Truncated { received: got }),
+            Ok(n) => return Ok(n),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(map_io(Step::Read, &e)),
         }
     }
-    Ok(())
+}
+
+/// Read one whole response into `buf` and return its length. Every read asks for all the room left, the first for all
+/// of `buf`, so that nothing depends on the driver keeping what a shorter read would leave behind.
+fn read_response<D: Read>(
+    device: &mut D,
+    buf: &mut [u8; MAX_MESSAGE],
+) -> Result<usize, TpmrmError> {
+    let mut got = 0;
+    while got < SIZE_END {
+        got += read_some(device, &mut buf[got..], got)?;
+    }
+    let declared = u32::from_be_bytes([buf[2], buf[3], buf[4], buf[5]]);
+    let len = usize::try_from(declared)
+        .ok()
+        .filter(|n| (HEADER_LEN..=MAX_MESSAGE).contains(n))
+        .ok_or(TpmrmError::BadResponseSize { declared })?;
+    while got < len {
+        got += read_some(device, &mut buf[got..], got)?;
+    }
+    // More than it declares: the size field cannot be trusted.
+    if got > len {
+        return Err(TpmrmError::BadResponseSize { declared });
+    }
+    Ok(len)
 }
 
 fn run<D: Read + Write>(
@@ -211,30 +232,20 @@ fn run<D: Read + Write>(
         });
     }
 
-    let mut head = [0u8; SIZE_END];
-    read_full(device, &mut head, 0)?;
-    let declared = u32::from_be_bytes([head[2], head[3], head[4], head[5]]);
-    let len = usize::try_from(declared)
-        .ok()
-        .filter(|n| (HEADER_LEN..=MAX_MESSAGE).contains(n))
-        .ok_or(TpmrmError::BadResponseSize { declared })?;
-
-    if len > response.len() {
-        let mut scratch = [0u8; 512];
-        let mut done = SIZE_END;
-        while done < len {
-            let k = (len - done).min(scratch.len());
-            read_full(device, &mut scratch[..k], done)?;
-            done += k;
-        }
-        return Err(TpmrmError::ResponseTooLong {
+    let mut buf = [0u8; MAX_MESSAGE];
+    let result = read_response(device, &mut buf).and_then(|len| {
+        let capacity = response.len();
+        let out = response.get_mut(..len).ok_or(TpmrmError::ResponseTooLong {
             needed: len,
-            capacity: response.len(),
-        });
-    }
-    response[..SIZE_END].copy_from_slice(&head);
-    read_full(device, &mut response[SIZE_END..len], SIZE_END)?;
-    Ok(len)
+            capacity,
+        })?;
+        out.copy_from_slice(&buf[..len]);
+        Ok(len)
+    });
+    // A response can carry secrets. Clearing the copy is best effort: the compiler may still keep others.
+    buf.fill(0);
+    std::hint::black_box(&buf);
+    result
 }
 
 impl<D: Read + Write> Transport for TpmrmTransport<D> {

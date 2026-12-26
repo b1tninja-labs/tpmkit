@@ -26,6 +26,8 @@ enum Reply {
     Response(Vec<u8>, usize),
     WriteError(io::Error),
     ShortWrite(usize),
+    /// Like `Response`, but the first `read` discards whatever it did not hand out.
+    OneRead(Vec<u8>),
 }
 
 #[derive(Default)]
@@ -33,6 +35,7 @@ struct Fake {
     replies: VecDeque<Reply>,
     pending: VecDeque<u8>,
     chunk: usize,
+    one_read: bool,
     writes: Vec<Vec<u8>>,
     /// Errors returned by `read` before any data, one a call.
     read_errors: VecDeque<io::Error>,
@@ -58,6 +61,12 @@ impl Write for Fake {
             }
             Reply::WriteError(e) => Err(e),
             Reply::ShortWrite(n) => Ok(n),
+            Reply::OneRead(r) => {
+                self.pending = r.into();
+                self.chunk = usize::MAX;
+                self.one_read = true;
+                Ok(buf.len())
+            }
         }
     }
 
@@ -74,6 +83,9 @@ impl Read for Fake {
         let n = buf.len().min(self.chunk).min(self.pending.len());
         for b in &mut buf[..n] {
             *b = self.pending.pop_front().unwrap();
+        }
+        if self.one_read {
+            self.pending.clear();
         }
         Ok(n)
     }
@@ -104,6 +116,36 @@ fn a_response_is_assembled_from_partial_reads_of_any_size() {
         assert!(out[40..].iter().all(|&b| b == 0xAA));
         assert_eq!(t.into_inner().unwrap().writes, [command]);
     }
+}
+
+#[test]
+fn a_device_that_discards_the_rest_after_one_read_gives_the_whole_response() {
+    let mut t = TpmrmTransport::new(Fake::with([
+        Reply::OneRead(whole(40)),
+        Reply::OneRead(whole(MAX_MESSAGE)),
+        Reply::OneRead(whole(1500)),
+    ]));
+    let mut out = vec![0u8; MAX_MESSAGE];
+    assert_eq!(t.exchange(&whole(12), &mut out), Ok(40));
+    assert_eq!(out[..40], whole(40)[..]);
+    assert_eq!(t.exchange(&whole(12), &mut out), Ok(MAX_MESSAGE));
+    assert_eq!(out, whole(MAX_MESSAGE));
+    assert_eq!(
+        t.exchange(&whole(12), &mut []),
+        Err(TpmrmError::ResponseTooLong {
+            needed: 1500,
+            capacity: 0
+        })
+    );
+    assert!(!t.is_poisoned());
+}
+
+#[test]
+fn a_read_that_returns_more_than_the_declared_size_is_refused() {
+    assert_eq!(
+        fail(Fake::with([Reply::Response(message(20, 24), MAX_MESSAGE)])),
+        (TpmrmError::BadResponseSize { declared: 20 }, true)
+    );
 }
 
 #[test]

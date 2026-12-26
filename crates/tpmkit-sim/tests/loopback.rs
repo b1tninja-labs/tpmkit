@@ -171,13 +171,26 @@ fn bad_ack_and_oversized_reply_and_oversized_command() {
             value: 1
         }))
     ));
-    // a command above max_frame is refused before it is sent
+    assert_eq!(t.exchange(&[0], &mut buf), Err(SimError::Poisoned));
+    drop(t);
+    cs.join().unwrap();
+    ps.join().unwrap();
+
+    // a command above max_frame is refused before it is sent, and the connection stays usable
+    let (cl, caddr) = local();
+    let (pl, paddr) = local();
+    let (tx, _rx) = channel();
+    let cs = command_server(cl, vec![vec![1, 2]], 0, tx);
+    let (ptx, _prx) = channel();
+    let ps = platform_server(pl, 0, ptx);
+    let mut t = SimTransport::connect(caddr, paddr, config(64)).unwrap();
     assert!(matches!(
         t.exchange(&[0; 65], &mut buf),
         Err(SimError::Frame(
             tpmkit_sim::frame::FrameError::CommandTooLong { len: 65, limit: 64 }
         ))
     ));
+    assert_eq!(t.exchange(&[0], &mut buf), Ok(2));
     drop(t);
     cs.join().unwrap();
     ps.join().unwrap();
@@ -470,5 +483,54 @@ fn the_timeout_is_per_exchange_not_per_read() {
     );
     drop(t);
     h.join().unwrap();
+    ps.join().unwrap();
+}
+
+#[test]
+fn a_reply_longer_than_it_declares_poisons_instead_of_desynchronising() {
+    let (cl, caddr) = local();
+    let (pl, paddr) = local();
+    let h = thread::spawn(move || {
+        let (mut s, _) = cl.accept().unwrap();
+        let mut b = [0u8; 10];
+        s.read_exact(&mut b).unwrap();
+        // declares 2 octets, sends 6, then the zero acknowledgement
+        s.write_all(&[0, 0, 0, 2, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0])
+            .unwrap();
+        let _ = s.read(&mut b);
+    });
+    let (ptx, _prx) = channel();
+    let ps = platform_server(pl, 0, ptx);
+    let mut t = SimTransport::connect(caddr, paddr, config(64)).unwrap();
+    let mut buf = [0u8; 16];
+    assert!(matches!(
+        t.exchange(&[0], &mut buf),
+        Err(SimError::Frame(
+            tpmkit_sim::frame::FrameError::AckNotZero { .. }
+        ))
+    ));
+    assert_eq!(t.exchange(&[0], &mut buf), Err(SimError::Poisoned));
+    drop(t);
+    h.join().unwrap();
+    ps.join().unwrap();
+}
+
+#[test]
+fn the_longest_possible_timeouts_do_not_panic() {
+    let (cl, caddr) = local();
+    let (pl, paddr) = local();
+    let (tx, _rx) = channel();
+    let cs = command_server(cl, vec![startup_response()], 0, tx);
+    let (ptx, _prx) = channel();
+    let ps = platform_server(pl, 1, ptx);
+    let mut cfg = config(64);
+    cfg.connect_timeout = Duration::MAX;
+    cfg.io_timeout = Duration::MAX;
+    let mut t = SimTransport::connect(caddr, paddr, cfg).unwrap();
+    t.power_on().unwrap();
+    let mut buf = [0u8; 16];
+    assert_eq!(t.exchange(&[0], &mut buf), Ok(10));
+    drop(t);
+    cs.join().unwrap();
     ps.join().unwrap();
 }
