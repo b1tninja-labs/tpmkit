@@ -39,6 +39,8 @@ pub enum Fault {
     Lost,
     /// `TPM2_StartAuthSession` only: a `nonceTPM` one octet short.
     ShortNonce,
+    /// `TPM2_StartAuthSession` only: answer this handle for the session that was started.
+    StartHandle(u32),
 }
 
 struct Session {
@@ -277,7 +279,11 @@ impl Model {
         if fault == Some(Fault::ShortNonce) {
             nonce_tpm.pop();
         }
-        let mut body = handle.to_be_bytes().to_vec();
+        let answered = match fault {
+            Some(Fault::StartHandle(other)) => other,
+            _ => handle,
+        };
+        let mut body = answered.to_be_bytes().to_vec();
         body.extend(sized(&nonce_tpm));
         frame(0x8001, 0, &body)
     }
@@ -311,9 +317,26 @@ impl Model {
     }
 
     /// Run an authorized command: the response handle and parameters.
-    fn run(&mut self, code: CommandCode, handle: u32, parameters: &[u8]) -> (Option<u32>, Vec<u8>) {
+    fn run(
+        &mut self,
+        code: CommandCode,
+        handle: u32,
+        second: Option<u32>,
+        parameters: &[u8],
+    ) -> (Option<u32>, Vec<u8>) {
         let mut p = In(parameters);
         match code {
+            CommandCode::EVICT_CONTROL => {
+                let object = second.expect("an object handle");
+                let persistent = p.u32();
+                if object == persistent {
+                    self.objects.remove(&persistent).unwrap();
+                } else {
+                    let copy = self.objects[&object].clone();
+                    self.objects.insert(persistent, copy);
+                }
+                (None, Vec::new())
+            }
             CommandCode::CREATE_PRIMARY => {
                 let (_, mut object) = self.new_blob(p.sized());
                 let public = area(&crate::key_fixtures::storage());
@@ -366,6 +389,8 @@ impl Model {
         fault: Option<Fault>,
     ) -> Vec<u8> {
         let handle = command.u32();
+        // EvictControl has a second handle, not authorized, whose Name cpHash takes too.
+        let second = (code == CommandCode::EVICT_CONTROL).then(|| command.u32());
         let area_len = command.u32() as usize;
         let mut auth = In(command.take(area_len));
         let session_handle = auth.u32();
@@ -387,13 +412,21 @@ impl Model {
             session_value.clone()
         };
         let cc = code.raw().to_be_bytes();
-        let cp = hash(&[&cc, entity.name.as_bytes(), &parameters]);
+        let mut names = entity.name.as_bytes().to_vec();
+        if let Some(object) = second {
+            names.extend(self.entity(object).name.as_bytes());
+        }
+        let cp = hash(&[&cc, &names, &parameters]);
         let expected = mac(
             &hmac_key,
             &[&cp, &nonce_caller, &session.nonce_tpm, &[attributes]],
         );
         if sent_hmac != expected {
             return failed(auth_fail());
+        }
+        // An injected refusal comes after the HMAC was verified, so it cannot hide a wrong one.
+        if let Some(Fault::Error(refusal)) = fault {
+            return failed(refusal);
         }
         let symmetric = session.symmetric;
         if attributes & DECRYPT != 0 {
@@ -408,7 +441,7 @@ impl Model {
             );
         }
 
-        let (loaded, mut out) = self.run(code, handle, &parameters);
+        let (loaded, mut out) = self.run(code, handle, second, &parameters);
 
         let counter = self.fresh();
         let nonce_tpm = vec![u8::try_from(counter).unwrap(); 32];
@@ -458,11 +491,14 @@ impl Model {
     }
 
     fn answer(&mut self, command: &[u8], fault: Option<Fault>) -> Vec<u8> {
-        if let Some(Fault::Error(code)) = fault {
-            return failed(code);
-        }
         let mut c = In(command);
         let tag = c.u16();
+        // A command with a session is refused in `authorized`, after its HMAC.
+        if let Some(Fault::Error(code)) = fault {
+            if tag != 0x8002 {
+                return failed(code);
+            }
+        }
         assert_eq!(c.u32() as usize, command.len());
         let code = CommandCode(c.u32());
         match code {

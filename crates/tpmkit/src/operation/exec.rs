@@ -210,6 +210,14 @@ pub(super) fn exec<C: OperationCommand>(
             return Err(session_failure(SessionError::AuthorizationForm));
         };
         let names = names(&handles, loaded).map_err(session_failure)?;
+        let index = handles
+            .iter()
+            .flatten()
+            .position(|h| h.needs_auth)
+            .unwrap_or_default();
+        let entity = names
+            .get(index)
+            .ok_or_else(|| session_failure(SessionError::MissingName { index }))?;
         let marked = command.sensitive_parameters();
         let parts = CommandParts {
             code: command.code(),
@@ -217,6 +225,7 @@ pub(super) fn exec<C: OperationCommand>(
             parameters: parameters.expose(),
         };
         let request = Request {
+            entity,
             auth_value,
             target,
             last,

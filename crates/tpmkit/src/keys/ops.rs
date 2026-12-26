@@ -9,10 +9,12 @@
 //! when they fail. [`KeyOps::with_blob`] loads, uses and flushes in one operation, whatever happens.
 //!
 //! A password travels in the clear. No operation here sends one that the caller did not name as
-//! [`Auth::Password`]. With [`Auth::Hmac`] and [`Op::in_session`] the authValue that authorizes is not sent, and with
-//! [`crate::operation::Protection::Parameters`] a new key's authValue (`create_primary`, `create_key`), the digest of
-//! `sign`, the plaintext of `rsa_decrypt` and the point of `ecdh` are encrypted. Otherwise a new key's authValue goes
-//! out in the clear. How much the encryption is worth depends on the session: see [`crate::operation::SessionPlan`].
+//! [`Auth::Password`]. With [`Auth::Hmac`] and [`Op::in_session`] the authValue that authorizes is not itself sent, and
+//! with [`crate::operation::Protection::Parameters`] a new key's authValue (`create_primary`, `create_key`), the digest
+//! of `sign`, the plaintext of `rsa_decrypt` and the point of `ecdh` go through the session's parameter encryption.
+//! Otherwise a new key's authValue goes out in the clear. The encryption is only as strong as the session's key: with
+//! an unsalted, unbound session over an empty authValue it protects nothing, as anyone who saw the exchange can
+//! decrypt it. See [`crate::operation::SessionPlan`].
 
 use core::fmt;
 

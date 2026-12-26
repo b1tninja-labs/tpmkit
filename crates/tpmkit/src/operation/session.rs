@@ -5,14 +5,14 @@ use alloc::vec::Vec;
 
 use crate::auth::AuthValue;
 use crate::constants::{Alg, SessionType};
-use crate::crypto::Crypto;
+use crate::crypto::{Crypto, SessionKdf, cfb_encrypt, xor_obfuscate};
 use crate::framing::{Response, SuccessResponse};
 use crate::handles::{Handle, Name};
 use crate::secret::SecretBytes;
 use crate::session::{
     AuthTarget, Bind, CommandParts, ExpectedResponse, HmacSession, IssuedAuthorization,
     ParameterKnobs, Salt, SessionAttributes, SessionEntry, SessionError, SessionKnobs, SessionRole,
-    SessionStart, SessionState, SessionSymmetric, StartParameters, Use, authorize_command,
+    SessionStart, SessionState, SessionSymmetric, StartParameters, Use, XorHash, authorize_command,
 };
 
 /// What the session of an operation does besides authorizing. There is no `Default`.
@@ -141,8 +141,9 @@ impl OwnedStart {
             },
         };
         let mut start = SessionStart::new(crypto, knobs, &params, self.nonce_len)?;
-        if let Protection::Parameters { symmetric, .. } = self.protection {
+        if let Protection::Parameters { symmetric, knobs } = self.protection {
             start = start.with_symmetric(symmetric)?;
+            check_encryption(crypto, self.auth_hash, symmetric, knobs)?;
         }
         let terms = Terms {
             nonce_len: self.nonce_len,
@@ -150,6 +151,37 @@ impl OwnedStart {
         };
         Ok((start, terms))
     }
+}
+
+/// Try the encryption once on a dummy octet, so that a setting or an algorithm the backend refuses is found before
+/// anything is sent and not when the TPM has already run a command and its reply is to be decrypted.
+fn check_encryption(
+    crypto: &dyn Crypto,
+    auth_hash: Alg,
+    symmetric: SessionSymmetric,
+    knobs: ParameterKnobs,
+) -> Result<(), SessionError> {
+    let kdf = SessionKdf {
+        hash: auth_hash,
+        session_value: &[],
+        nonce_newer: &[],
+        nonce_older: &[],
+    };
+    let mut probe = [0];
+    match symmetric {
+        SessionSymmetric::Null => {}
+        SessionSymmetric::Xor { hash } => {
+            let hash = match knobs.xor_hash {
+                XorHash::SessionHash => auth_hash,
+                XorHash::SymmetricSelector => hash,
+            };
+            xor_obfuscate(crypto, &SessionKdf { hash, ..kdf }, &mut probe)?;
+        }
+        SessionSymmetric::AesCfb { key_bits } => {
+            cfb_encrypt(crypto, &kdf, key_bits, knobs.cfb_segment_bits, &mut probe)?;
+        }
+    }
+    Ok(())
 }
 
 /// How a started session is used.
@@ -169,6 +201,8 @@ pub(super) struct Active {
 
 /// One command's authorization by the session.
 pub(super) struct Request<'a> {
+    /// The Name of the authorized entity.
+    pub entity: &'a Name,
     pub auth_value: &'a AuthValue,
     pub target: AuthTarget,
     /// `continueSession` CLEAR: the TPM closes the session if the command succeeds.
@@ -202,6 +236,12 @@ impl Active {
         command: &CommandParts<'_>,
         request: &Request<'_>,
     ) -> Result<(SecretBytes, IssuedAuthorization), SessionError> {
+        // The TPM decides which key applies from the entity and its authValue. A target that says otherwise would
+        // key the HMAC or the encryption differently from the TPM.
+        let bound = self.session.is_bound_to(request.entity, request.auth_value);
+        if bound != (request.target == AuthTarget::BoundEntity) {
+            return Err(SessionError::TargetMismatch);
+        }
         let attributes = SessionAttributes::NONE.with_continue_session(!request.last);
         match self.terms.protection {
             Protection::AuthorizationOnly => {

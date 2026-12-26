@@ -19,10 +19,10 @@ use tpm_model::{Fault, Model, RH_OWNER, auth_fail, encrypted_salt};
 use tpmkit::auth::AuthValue;
 use tpmkit::commands::{CommandLimits, ResponseError};
 use tpmkit::constants::{Alg, CommandCode, SessionType};
-use tpmkit::crypto::CFB_SEGMENT_FULL_BLOCK;
+use tpmkit::crypto::{CFB_SEGMENT_FULL_BLOCK, CryptoError};
 use tpmkit::handles::{Handle, TransientHandle};
 use tpmkit::keys::{Cause, Key, KeyBlob, LoadedKey};
-use tpmkit::object::Hierarchy;
+use tpmkit::object::{Hierarchy, Provision};
 use tpmkit::operate::{HashCheckTicket, SignRequest, SignScheme};
 use tpmkit::operation::{
     AfterLost, AttemptStatus, Auth, Authorized, Buffers, Completed, Env, Failure, FailureKind,
@@ -389,23 +389,158 @@ fn a_decryption_with_authorization_only_comes_back_in_the_clear() {
     assert!(holds(&model.replies[1], PLAINTEXT));
 }
 
-/// The hierarchy forms of persist and evict take the same authorization.
+/// The hierarchy forms of persist and evict take the same authorization. The model verifies the HMAC over the Names of
+/// both handles before it runs the command.
 #[test]
-fn persist_needs_no_owner_password_on_the_wire() {
+fn persist_and_evict_need_no_owner_password_on_the_wire() {
     let key = loaded(KEY, &signing());
     let oa = auth(OWNER_AUTH);
     let mut model = Model::new(OWNER_AUTH);
     model.insert(KEY, *Key::name(&key), KEY_AUTH);
-    // The model runs no EvictControl: what it verifies is the HMAC over both Names, before it would run it.
-    model.fault = Some((CommandCode::EVICT_CONTROL, Fault::Error(auth_fail())));
     let op = key_ops()
-        .persist(&key, kept(), tpmkit::object::Provision::Owner, hmac(&oa))
+        .persist(&key, kept(), Provision::Owner, hmac(&oa))
+        .in_session(&std_plan());
+    let persistent = drive(&mut model, op).unwrap().output;
+    assert_eq!(model.loaded(), (vec![KEY, KEPT], vec![]));
+    assert_eq!(model.sent[1][10..14], RH_OWNER.to_be_bytes());
+
+    let op = key_ops()
+        .evict(&persistent, Provision::Owner, hmac(&oa))
+        .in_session(&std_plan());
+    drive(&mut model, op).unwrap();
+    assert_eq!(model.loaded(), (vec![KEY], vec![]));
+    let evict = CommandCode::EVICT_CONTROL;
+    assert_eq!(model.codes(), [START, evict, START, evict]);
+    never_sent(&model, &[OWNER_AUTH]);
+
+    let wrong = auth(b"not the owner");
+    let op = key_ops()
+        .persist(&key, kept(), Provision::Owner, hmac(&wrong))
         .in_session(&std_plan());
     let failure = drive(&mut model, op).unwrap_err().failure;
     assert_eq!(failure.attempt, AttemptStatus::Counted);
-    assert_eq!(model.codes(), [START, CommandCode::EVICT_CONTROL, FLUSH]);
-    never_sent(&model, &[OWNER_AUTH]);
-    assert_eq!(model.sent[1][10..14], RH_OWNER.to_be_bytes());
+    assert_eq!(model.loaded(), (vec![KEY], vec![]));
+}
+
+/// Refused for its target: not sent, not counted, and the session flushed.
+#[track_caller]
+fn refused_for_its_target(mut model: Model, failure: &Failure) {
+    assert_eq!(
+        failure.kind,
+        FailureKind::Command(Cause::Session(SessionError::TargetMismatch))
+    );
+    assert_eq!(failure.attempt, AttemptStatus::NotAttempted);
+    assert_eq!(model.codes(), [START, FLUSH]);
+    assert_eq!(model.loaded(), (vec![PARENT, KEY], vec![]));
+    assert_eq!(model.created_auths.pop(), None);
+}
+
+/// The target has to say what the TPM will find: the HMAC key and the encryption key follow from it. A wrong one is
+/// refused before the command is sent, so it costs no attempt and cannot garble a parameter.
+#[test]
+fn a_target_that_is_not_what_the_session_is_bound_to_is_not_sent() {
+    let parent = loaded(PARENT, &storage());
+    let key = loaded(KEY, &signing());
+    let (pa, ka, dummy) = (auth(PARENT_AUTH), auth(KEY_AUTH), auth(b"dummy"));
+    let mut session = std_plan();
+    session.start.bind = Bind::Entity {
+        handle: Handle(PARENT),
+        name: *Key::name(&parent),
+        auth_value: &pa,
+    };
+    let target = |auth_value, target| Auth::Hmac { auth_value, target };
+    let create = |a| {
+        key_ops()
+            .create_key(&TestCrypto::new(), &parent, &signing(), &ka, a)
+            .unwrap()
+            .in_session(&session)
+    };
+    let world = || {
+        let mut model = Model::new(OWNER_AUTH);
+        model.insert(PARENT, *Key::name(&parent), PARENT_AUTH);
+        model.insert(KEY, *Key::name(&key), KEY_AUTH);
+        model
+    };
+    // The bound entity called another one, and the bound entity with an authValue that is not the bound one.
+    for a in [
+        target(&pa, AuthTarget::OtherEntity),
+        target(&dummy, AuthTarget::BoundEntity),
+    ] {
+        let mut model = world();
+        let e = drive(&mut model, create(a)).unwrap_err();
+        refused_for_its_target(model, &e.failure);
+    }
+    // Another entity called the bound one: sign with the key, the session bound to the parent.
+    let mut model = world();
+    let op = key_ops()
+        .sign(
+            &key,
+            &DIGEST,
+            SignScheme::Null,
+            target(&pa, AuthTarget::BoundEntity),
+        )
+        .unwrap()
+        .in_session(&session);
+    let e = drive(&mut model, op).unwrap_err();
+    refused_for_its_target(model, &e.failure);
+}
+
+/// A reply to the session start that names an object, say, does not get that object flushed.
+#[test]
+fn a_start_reply_with_another_kind_of_handle_flushes_nothing() {
+    for handle in [PARENT, 0x0300_0001] {
+        let (mut model, parent, blob) = world();
+        model.fault = Some((START, Fault::StartHandle(handle)));
+        let e = load_and_sign(&mut model, &parent, &blob, &std_plan(), PARENT_AUTH).unwrap_err();
+        assert!(matches!(
+            e.failure.kind,
+            FailureKind::Session(SessionError::SessionHandle(_))
+        ));
+        assert_eq!(model.codes(), [START]);
+        assert!(e.failure.cleanup.unknown_resource_possible);
+        assert_eq!(model.loaded().0, [PARENT]);
+    }
+}
+
+/// An encryption setting or a hash the backend refuses is found before the TPM is asked to do anything.
+#[test]
+fn encryption_that_cannot_be_done_sends_nothing() {
+    let segment = Protection::Parameters {
+        symmetric: AES128,
+        knobs: ParameterKnobs {
+            session_value_auth: AuthTrim::Strip,
+            xor_hash: XorHash::SessionHash,
+            cfb_segment_bits: 8,
+        },
+    };
+    let hash = Protection::Parameters {
+        symmetric: SessionSymmetric::Xor { hash: Alg::SHA384 },
+        knobs: ParameterKnobs {
+            session_value_auth: AuthTrim::Strip,
+            xor_hash: XorHash::SymmetricSelector,
+            cfb_segment_bits: CFB_SEGMENT_FULL_BLOCK,
+        },
+    };
+    for (protection, error) in [
+        (segment, CryptoError::UnsupportedCfbSegment(8)),
+        (hash, CryptoError::UnsupportedAlgorithm(Alg::SHA384)),
+    ] {
+        let ka = auth(KEY_AUTH);
+        let key = loaded(KEY, &decrypting());
+        let mut model = Model::new(OWNER_AUTH);
+        model.insert(KEY, *Key::name(&key), KEY_AUTH);
+        let scheme = RsaScheme::Oaep { hash: Alg::SHA256 };
+        let op = key_ops()
+            .rsa_decrypt(&key, &[0x42; 256], scheme, &[], hmac(&ka))
+            .unwrap()
+            .in_session(&plan(protection, None));
+        let e = drive(&mut model, op).unwrap_err();
+        assert_eq!(
+            e.failure.kind,
+            FailureKind::Command(Cause::Session(SessionError::Crypto(error)))
+        );
+        assert!(model.sent.is_empty(), "{:?}", model.codes());
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -427,6 +562,7 @@ fn check_kind(failure: &Failure, fault: Fault) {
         ),
         Fault::Error(_) => matches!(failure.kind, FailureKind::Response(ResponseError::Tpm(_))),
         Fault::Lost => failure.kind == FailureKind::TransportLost,
+        Fault::StartHandle(_) => matches!(failure.kind, FailureKind::Session(_)),
     };
     assert!(ok, "{fault:?}: {:?}", failure.kind);
 }
@@ -649,7 +785,25 @@ fn a_password_beside_the_session_sends_nothing() {
     assert!(model.sent.is_empty());
 }
 
-/// Cancelling after the load flushes the key and the session; a session given too late is a misuse.
+/// One command of `op` to the model, or its result.
+fn step<O: Operation>(
+    op: &mut O,
+    env: &mut Env<'_>,
+    model: &mut Model,
+) -> Option<Result<Completed<O::Output>, Failure>> {
+    let (mut command, mut reply) = ([0; 1024], [0; 1024]);
+    match op.next_command(env, &mut command) {
+        Next::Send { len } => {
+            let n =
+                tpmkit::transport::Transport::exchange(model, &command[..len], &mut reply).unwrap();
+            op.receive(env, &reply[..n]);
+            None
+        }
+        Next::Done(result) => Some(result),
+    }
+}
+
+/// Cancelling after the load flushes the key and then the session; a session given too late is a misuse.
 #[test]
 fn cancel_and_a_late_session() {
     let (mut model, parent, blob) = world();
@@ -661,23 +815,33 @@ fn cancel_and_a_late_session() {
         limits: &bounds,
         knobs: knobs(),
     };
-    let mut op = key_ops()
-        .load(&parent, &blob, hmac(&pa))
+    let ka = auth(KEY_AUTH);
+    let public = public_of(&signing());
+    let ops = key_ops();
+    // Load, use, flush: the load leaves the session open for the use.
+    let then_auths = [hmac(&ka)];
+    let mut op = ops
+        .with_blob(
+            &parent,
+            &blob,
+            hmac(&pa),
+            |handle: TransientHandle, _: &_| {
+                let request = SignRequest {
+                    key: handle.into(),
+                    public: public.public(),
+                    digest: &DIGEST,
+                    scheme: SignScheme::Null,
+                    ticket: HashCheckTicket::NULL,
+                };
+                Ok::<_, Cause>(SignDigest::new(request, &ops.operate)?)
+            },
+            &then_auths,
+        )
         .unwrap()
         .in_session(&std_plan());
-    let (mut command, mut reply) = ([0; 1024], [0; 1024]);
-    let mut step = |op: &mut Op<_>, env: &mut Env<'_>, model: &mut Model| match op
-        .next_command(env, &mut command)
-    {
-        Next::Send { len } => {
-            let n =
-                tpmkit::transport::Transport::exchange(model, &command[..len], &mut reply).unwrap();
-            op.receive(env, &reply[..n]);
-            None
-        }
-        Next::Done(result) => Some(result),
-    };
-    assert!(step(&mut op, &mut env, &mut model).is_none());
+    for _ in 0..2 {
+        assert!(step(&mut op, &mut env, &mut model).is_none());
+    }
     op.cancel();
     let result = loop {
         if let Some(result) = step(&mut op, &mut env, &mut model) {
@@ -685,7 +849,7 @@ fn cancel_and_a_late_session() {
         }
     };
     assert_eq!(result.unwrap_err().kind, FailureKind::Cancelled);
-    assert_eq!(model.codes(), [START, FLUSH]);
+    assert_eq!(model.codes(), [START, LOAD, FLUSH, FLUSH]);
     assert_eq!(model.loaded(), (vec![PARENT], vec![]));
 
     model.sent.clear();

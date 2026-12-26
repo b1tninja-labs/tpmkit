@@ -292,7 +292,12 @@ impl<F: Flow> Op<F> {
         match parse_response(response, sent.response_handles, &FramingLimits::unbounded()) {
             Ok(Response::Success(s)) => {
                 for raw in s.handles.iter() {
-                    match resource(raw) {
+                    // A session start makes an HMAC session and nothing else: another kind of handle in its reply
+                    // names something that is not this operation's to flush.
+                    match resource(raw).filter(|r| {
+                        sent.code != CommandCode::START_AUTH_SESSION
+                            || r.kind == ResourceKind::HmacSession
+                    }) {
                         Some(r) => self.ledger.push(r),
                         None => self.cleanup.unknown_resource_possible = true,
                     }

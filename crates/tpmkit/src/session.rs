@@ -286,6 +286,10 @@ pub enum SessionError {
         /// The handle's position, from zero.
         index: usize,
     },
+    /// An operation's [`AuthTarget`] does not say what the session's bind entity and authValue do
+    /// ([`HmacSession::is_bound_to`]): [`AuthTarget::BoundEntity`] for another entity or authValue, or
+    /// [`AuthTarget::OtherEntity`] for the bound one.
+    TargetMismatch,
 }
 
 impl From<CryptoError> for SessionError {
@@ -371,6 +375,9 @@ impl fmt::Display for SessionError {
             ),
             Self::AuthorizationForm => {
                 f.write_str("these authorizations do not fit the operation's session")
+            }
+            Self::TargetMismatch => {
+                f.write_str("the authorization target is not what the session is bound to")
             }
             Self::MissingName { index } => write!(f, "no Name is known for handle {index}"),
             Self::ProtectedExchange => {
