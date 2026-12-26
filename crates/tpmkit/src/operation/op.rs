@@ -1,0 +1,442 @@
+//! [`Op`]: the ledger, the attempt status, the cleanup and the failure, written once for every flow.
+
+use alloc::vec::Vec;
+use core::fmt;
+
+use super::exec::Sent;
+use super::{
+    AfterLost, AttemptStatus, CleanupReport, Completed, Env, Failure, FailureKind, LeftBehind,
+    Next, Operation, Resource, ResourceKind, StepId,
+};
+use crate::auth::{AuthValue, PasswordAuthorization, check_password_response};
+use crate::commands::{CommandLimits, Position, ResponseError, TpmError, success_response};
+use crate::constants::CommandCode;
+use crate::framing::{
+    FramingError, FramingLimits, Response, SessionsTag, SuccessResponse, parse_response,
+};
+use crate::handles::{Handle, HmacSessionHandle, PolicySessionHandle, TransientHandle};
+use crate::object::{FlushTarget, ObjectCommand, ObjectLimits};
+use crate::secret::wipe;
+
+/// A use of the TPM that [`Op`] can run. Sealed: the flows are those of this module.
+pub trait Flow {
+    /// What a success yields.
+    type Output;
+    /// The flow under way.
+    type State: Steps<Output = Self::Output>;
+    /// The state, and whether what was loaded stays loaded after a success.
+    fn into_parts(self) -> (Self::State, bool);
+}
+
+/// The successful path of a flow, one command at a time.
+pub trait Steps {
+    /// What a success yields.
+    type Output;
+    /// Make the next command in `out`, or give the result. The error carries the code of the command being made.
+    fn prepare(
+        &mut self,
+        limits: &CommandLimits,
+        out: &mut [u8],
+    ) -> Result<Step<Self::Output>, (Option<CommandCode>, FailureKind)>;
+    /// The checked success reply to it.
+    fn accept(
+        &mut self,
+        response: &SuccessResponse<'_>,
+        limits: &CommandLimits,
+    ) -> Result<(), FailureKind>;
+}
+
+/// What a flow does next.
+#[derive(Debug)]
+pub enum Step<T> {
+    /// A command was made.
+    Send(Sent),
+    /// The flow is over.
+    Finished(T),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Pending {
+    None,
+    Command(Sent),
+    /// The flush of the last resource of the ledger.
+    Flush,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct First {
+    kind: FailureKind,
+    at: Option<StepId>,
+    blamed: Option<usize>,
+}
+
+/// An [`Operation`] running the flow `F`.
+pub struct Op<F: Flow> {
+    steps: F::State,
+    keep: bool,
+    ledger: Vec<Resource>,
+    cleanup: CleanupReport,
+    attempt: AttemptStatus,
+    failure: Option<First>,
+    output: Option<F::Output>,
+    pending: Pending,
+    /// Commands of the flow handed out so far.
+    handed_out: usize,
+    lost_exchange: bool,
+    done: bool,
+}
+
+/// Prints no command, reply or output.
+impl<F: Flow> fmt::Debug for Op<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Op")
+            .field("live", &self.ledger)
+            .field("attempt", &self.attempt)
+            .field("commands", &self.handed_out)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
+}
+
+fn flush_target(resource: Resource) -> Option<FlushTarget> {
+    let raw = resource.handle.raw();
+    match resource.kind {
+        ResourceKind::TransientObject => TransientHandle::new(raw).ok().map(FlushTarget::Transient),
+        ResourceKind::HmacSession => HmacSessionHandle::new(raw)
+            .ok()
+            .map(FlushTarget::HmacSession),
+        ResourceKind::PolicySession => PolicySessionHandle::new(raw)
+            .ok()
+            .map(FlushTarget::PolicySession),
+    }
+}
+
+/// The resource a response handle names, if `TPM2_FlushContext` can remove it.
+fn resource(raw: u32) -> Option<Resource> {
+    let kind = if TransientHandle::new(raw).is_ok() {
+        ResourceKind::TransientObject
+    } else if HmacSessionHandle::new(raw).is_ok() {
+        ResourceKind::HmacSession
+    } else if PolicySessionHandle::new(raw).is_ok() {
+        ResourceKind::PolicySession
+    } else {
+        return None;
+    };
+    Some(Resource {
+        handle: Handle(raw),
+        kind,
+    })
+}
+
+fn blamed(error: TpmError) -> Option<usize> {
+    let at = match error {
+        TpmError::AuthFailed { at, .. } | TpmError::Numbered { at, .. } => Some(at),
+        TpmError::PolicyFailed { at, .. } => at,
+        _ => None,
+    };
+    match at {
+        Some(Position::Session(n)) => usize::from(n).checked_sub(1),
+        _ => None,
+    }
+}
+
+fn no_sessions(response: &SuccessResponse<'_>) -> Result<(), ResponseError> {
+    if response.tag == SessionsTag::NoSessions {
+        Ok(())
+    } else {
+        Err(FramingError::UnexpectedTag.into())
+    }
+}
+
+/// The tag and the acknowledgements of a success reply to a command with `auths` password blocks.
+fn acknowledged(response: &SuccessResponse<'_>, auths: usize) -> Result<(), ResponseError> {
+    if auths == 0 {
+        return no_sessions(response);
+    }
+    // Only the attributes of what was sent are compared, and they are those of a new authorization.
+    let empty = AuthValue::from_raw(Vec::new());
+    let sent = alloc::vec![PasswordAuthorization::new(&empty); auths];
+    check_password_response(&sent, &response.authorizations).map_err(ResponseError::Auth)
+}
+
+impl<F: Flow> Op<F> {
+    /// An operation that has sent nothing yet.
+    #[must_use]
+    pub fn new(flow: F) -> Self {
+        let (steps, keep) = flow.into_parts();
+        Self {
+            steps,
+            keep,
+            ledger: Vec::new(),
+            cleanup: CleanupReport::default(),
+            attempt: AttemptStatus::NotAttempted,
+            failure: None,
+            output: None,
+            pending: Pending::None,
+            handed_out: 0,
+            lost_exchange: false,
+            done: false,
+        }
+    }
+
+    /// Keep the first failure. It discards an output.
+    fn fail(&mut self, kind: FailureKind, at: Option<StepId>, blamed: Option<usize>) {
+        if self.failure.is_none() {
+            self.failure = Some(First { kind, at, blamed });
+            self.output = None;
+        }
+    }
+
+    fn step_id(&self, sent: Sent) -> StepId {
+        StepId {
+            index: self.handed_out.saturating_sub(1),
+            code: sent.code,
+        }
+    }
+
+    fn count(&mut self, sent: Sent, status: AttemptStatus) {
+        if sent.auths > 0 {
+            self.attempt = self.attempt.max(status);
+        }
+    }
+
+    /// The command in flight, if any, will never be answered.
+    fn abandon_in_flight(&mut self) -> Option<StepId> {
+        match core::mem::replace(&mut self.pending, Pending::None) {
+            Pending::None => None,
+            Pending::Command(sent) => {
+                self.lost_exchange = true;
+                self.count(sent, AttemptStatus::Unknown);
+                self.cleanup.unknown_resource_possible |= sent.response_handles > 0;
+                Some(self.step_id(sent))
+            }
+            Pending::Flush => {
+                self.lost_exchange = true;
+                self.leave(LeftBehind::Lost);
+                None
+            }
+        }
+    }
+
+    fn leave(&mut self, why: LeftBehind) {
+        if let Some(r) = self.ledger.pop() {
+            self.cleanup.left_behind.push((r, why));
+        }
+    }
+
+    fn flush_reply(&mut self, response: &[u8], limits: &FramingLimits) {
+        let why = match success_response(response, 0, limits) {
+            Ok(s) if no_sessions(&s).is_ok() && s.parameters.is_empty() => None,
+            Err(ResponseError::Tpm(e)) => Some(LeftBehind::Refused(e)),
+            _ => Some(LeftBehind::BadReply),
+        };
+        match why {
+            None => {
+                if let Some(r) = self.ledger.pop() {
+                    self.cleanup.flushed.push(r.handle);
+                }
+            }
+            Some(why) => self.leave(why),
+        }
+    }
+
+    /// Enter the response handles in the ledger as soon as they can be read, before anything is verified. The caller's
+    /// limits are not applied here, so that a reply they refuse does not hide what it loaded.
+    fn register(&mut self, sent: Sent, response: &[u8]) {
+        if sent.response_handles == 0 {
+            return;
+        }
+        match parse_response(response, sent.response_handles, &FramingLimits::unbounded()) {
+            Ok(Response::Success(s)) => {
+                for raw in s.handles.iter() {
+                    match resource(raw) {
+                        Some(r) => self.ledger.push(r),
+                        None => self.cleanup.unknown_resource_possible = true,
+                    }
+                }
+            }
+            // An error code: nothing was loaded.
+            Ok(Response::Error(_)) => {}
+            Err(_) => self.cleanup.unknown_resource_possible = true,
+        }
+    }
+
+    fn command_reply(&mut self, sent: Sent, response: &[u8], limits: &CommandLimits) {
+        self.register(sent, response);
+        let at = Some(self.step_id(sent));
+        let parsed = match parse_response(response, sent.response_handles, &limits.framing) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                self.count(sent, AttemptStatus::Unknown);
+                self.fail(FailureKind::Response(e.into()), at, None);
+                return;
+            }
+        };
+        match parsed {
+            Response::Error(e) => {
+                let error =
+                    TpmError::classify(e.code).unwrap_or(TpmError::Unrecognised { code: e.code });
+                let status = match error {
+                    TpmError::AuthFailed { counted: true, .. } => AttemptStatus::Counted,
+                    _ => AttemptStatus::NotCounted,
+                };
+                self.count(sent, status);
+                self.fail(
+                    FailureKind::Response(ResponseError::Tpm(error)),
+                    at,
+                    blamed(error),
+                );
+            }
+            Response::Success(success) => {
+                if let Err(e) = acknowledged(&success, sent.auths) {
+                    self.count(sent, AttemptStatus::Unknown);
+                    self.fail(FailureKind::Response(e), at, None);
+                    return;
+                }
+                self.count(sent, AttemptStatus::NotCounted);
+                if self.failure.is_none() {
+                    if let Err(kind) = self.steps.accept(&success, limits) {
+                        self.fail(kind, at, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The next flush, if there is one to make.
+    fn next_flush(&mut self, env: &Env<'_>, out: &mut [u8]) -> Option<usize> {
+        if self.failure.is_none() && self.keep {
+            return None;
+        }
+        let report_only =
+            self.lost_exchange && env.knobs.after_lost_exchange == AfterLost::ReportOnly;
+        while let Some(&last) = self.ledger.last() {
+            if !report_only {
+                let limits = ObjectLimits {
+                    command: *env.limits,
+                    ..ObjectLimits::unbounded()
+                };
+                let built = flush_target(last)
+                    .and_then(|t| ObjectCommand::flush(t).build(out, &[], &limits).ok());
+                if let Some(len) = built {
+                    self.pending = Pending::Flush;
+                    return Some(len);
+                }
+                wipe(out);
+            }
+            self.leave(LeftBehind::NotAttempted);
+        }
+        None
+    }
+
+    #[allow(clippy::result_large_err)] // once per operation
+    fn finish(&mut self) -> Result<Completed<F::Output>, Failure> {
+        self.done = true;
+        let cleanup = core::mem::take(&mut self.cleanup);
+        let attempt = self.attempt;
+        match (self.failure.take(), self.output.take()) {
+            (None, Some(output)) => Ok(Completed {
+                output,
+                kept: core::mem::take(&mut self.ledger),
+                cleanup,
+                attempt,
+            }),
+            (failure, _) => {
+                // Without a failure or an output, this is a call after `Done`.
+                let first = failure.unwrap_or(First {
+                    kind: FailureKind::Misuse,
+                    at: None,
+                    blamed: None,
+                });
+                Err(Failure {
+                    kind: first.kind,
+                    at: first.at,
+                    blamed: first.blamed,
+                    attempt,
+                    cleanup,
+                })
+            }
+        }
+    }
+}
+
+impl<F: Flow> Operation for Op<F> {
+    type Output = F::Output;
+
+    fn next_command(&mut self, env: &mut Env<'_>, out: &mut [u8]) -> Next<F::Output> {
+        if self.done {
+            return Next::Done(Err(Failure {
+                kind: FailureKind::Misuse,
+                at: None,
+                blamed: None,
+                attempt: self.attempt,
+                cleanup: CleanupReport::default(),
+            }));
+        }
+        if !matches!(self.pending, Pending::None) {
+            let at = self.abandon_in_flight();
+            self.fail(FailureKind::Misuse, at, None);
+        }
+        if self.failure.is_none() && self.output.is_none() {
+            match self.steps.prepare(env.limits, out) {
+                Ok(Step::Send(sent)) => {
+                    self.handed_out += 1;
+                    self.pending = Pending::Command(sent);
+                    return Next::Send { len: sent.len };
+                }
+                Ok(Step::Finished(output)) => self.output = Some(output),
+                Err((code, kind)) => {
+                    // What was written may hold a password.
+                    wipe(out);
+                    let index = self.handed_out;
+                    self.fail(kind, code.map(|code| StepId { index, code }), None);
+                }
+            }
+        }
+        match self.next_flush(env, out) {
+            Some(len) => Next::Send { len },
+            None => Next::Done(self.finish()),
+        }
+    }
+
+    fn receive(&mut self, env: &mut Env<'_>, response: &[u8]) {
+        if self.done {
+            return;
+        }
+        match core::mem::replace(&mut self.pending, Pending::None) {
+            Pending::None => self.fail(FailureKind::Misuse, None, None),
+            Pending::Flush => self.flush_reply(response, &env.limits.framing),
+            Pending::Command(sent) => self.command_reply(sent, response, env.limits),
+        }
+    }
+
+    fn lost(&mut self) {
+        if self.done {
+            return;
+        }
+        match self.pending {
+            Pending::None => self.fail(FailureKind::Misuse, None, None),
+            Pending::Flush => {
+                self.abandon_in_flight();
+            }
+            Pending::Command(_) => {
+                let at = self.abandon_in_flight();
+                self.fail(FailureKind::TransportLost, at, None);
+            }
+        }
+    }
+
+    fn cancel(&mut self) {
+        if self.done {
+            return;
+        }
+        let at = self.abandon_in_flight();
+        if self.output.is_none() {
+            self.fail(FailureKind::Cancelled, at, None);
+        }
+    }
+
+    fn live(&self) -> &[Resource] {
+        &self.ledger
+    }
+}

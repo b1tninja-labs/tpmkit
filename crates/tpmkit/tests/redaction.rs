@@ -1080,6 +1080,7 @@ const SECRET_HOLDERS: &[&str] = &[
     "CommitRequest",
     "KeyBlob",
     "ProtectedCommand",
+    "Auth",
 ];
 
 struct Item {
@@ -1255,4 +1256,10 @@ fn the_guard_catches_what_it_claims() {
             ("Held", false, 0, true),
         ]
     );
+}
+
+#[test]
+fn the_authorization_an_operation_is_given_is_never_shown() {
+    let auth = canary_auth();
+    debug_is_clean(&tpmkit::operation::Auth::Password(&auth));
 }

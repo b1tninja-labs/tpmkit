@@ -4,6 +4,12 @@ Written 2026-12-25. A design, not code: nothing here is built or compiled, and t
 (sans-I/O)" stays `[open]`. It refines the sketch in `tpm-keys.md` 2.1 and uses what exists in `transport.rs`,
 `framing.rs`, `commands.rs`, `auth.rs`, `session.rs` and `policy.rs`.
 
+Built since, the same day (`src/operation/`): sections 1 to 3, 5 (password only), 6 (`Single`, `WithLoadedKey`,
+`KeepLoaded`) and 7. Where the code differs: `Flow` is sealed and there is no `Cx`; `parse_reply` takes the
+`SuccessResponse` and returns a `keys::Cause`; `CommandHandle::name` is optional; there is no `encryptable`, `Owner`,
+`SessionPlan` or `sessions` field; `WithLoadedKey` takes `then_auths`, a slice, and its `then` is given a
+`TransientHandle` and may refuse. The text below is the design as written.
+
 No new TPM fact is introduced. Where a statement about the TPM is needed it points at a repository file that records the
 reading. "Inference" marks a conclusion of ours that a simulator has to confirm.
 

@@ -17,7 +17,7 @@
 
 use core::fmt;
 
-fn wipe(bytes: &mut [u8]) {
+pub(crate) fn wipe(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {
         *b = 0;
     }

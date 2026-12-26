@@ -26,6 +26,7 @@ pub mod nv;
 pub mod object;
 pub mod object_extra;
 pub mod operate;
+pub mod operation;
 pub mod pcr;
 pub mod platform;
 pub mod policy;
