@@ -13,7 +13,7 @@ use tpmkit::constants::{Alg, EccCurve};
 use tpmkit::framing::FramingError;
 use tpmkit::handles::TransientHandle;
 use tpmkit::marshal::Limit;
-use tpmkit::operate::{EcdhRequest, KeyHandle, OperateError, OperateLimits, RsaDecryptRequest};
+use tpmkit::operate::{EcdhRequest, ObjectHandle, OperateError, OperateLimits, RsaDecryptRequest};
 use tpmkit::structs::{
     EccParms, EccPoint, EccScheme, KdfScheme, ObjectAttributes, Public, PublicBody, RsaParms,
     RsaScheme, StructLimits, SymDefObject,
@@ -30,7 +30,7 @@ fn limits() -> OperateLimits {
     }
 }
 
-fn handle() -> KeyHandle {
+fn handle() -> ObjectHandle {
     TransientHandle::new(0x8000_0001).unwrap().into()
 }
 

@@ -13,7 +13,7 @@ use tpmkit::framing::{
 use tpmkit::handles::{HandleKind, PcrHandle, PersistentHandle, TransientHandle};
 use tpmkit::marshal::{Limit, MarshalError};
 use tpmkit::object::Hierarchy;
-use tpmkit::operate::KeyHandle;
+use tpmkit::operate::ObjectHandle;
 use tpmkit::pcr::{PcrError, PcrTarget};
 use tpmkit::symmetric::{
     SymmetricCommand, SymmetricError, SymmetricLimits, parse_cipher_response,
@@ -31,7 +31,7 @@ fn limits() -> SymmetricLimits {
     SymmetricLimits::unbounded()
 }
 
-fn key() -> KeyHandle {
+fn key() -> ObjectHandle {
     PersistentHandle::new(KEY).unwrap().into()
 }
 

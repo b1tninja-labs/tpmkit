@@ -44,6 +44,7 @@ use crate::crypto::Crypto;
 use crate::framing::{
     AuthorizationCommand, FramingError, SessionsTag, SuccessResponse, build_command,
 };
+pub use crate::handles::ObjectHandle;
 use crate::handles::{
     HandleKindError, HmacSessionHandle, MAX_NAME_SIZE, Name, NameError, PermanentValueHandle,
     PersistentHandle, PolicySessionHandle, PublicAreaInput, TransientHandle,
@@ -244,38 +245,6 @@ impl Provision {
             Self::Owner => PermanentValueHandle::OWNER.raw(),
             Self::Platform => PermanentValueHandle::PLATFORM.raw(),
         }
-    }
-}
-
-/// A loaded or persistent object (`TPMI_DH_OBJECT`, Part 2 Table 41).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObjectHandle {
-    /// A transient object, its handle assigned by the TPM.
-    Transient(TransientHandle),
-    /// A persistent object, its handle chosen by the caller.
-    Persistent(PersistentHandle),
-}
-
-impl ObjectHandle {
-    /// The handle.
-    #[must_use]
-    pub const fn raw(self) -> u32 {
-        match self {
-            Self::Transient(h) => h.raw(),
-            Self::Persistent(h) => h.raw(),
-        }
-    }
-}
-
-impl From<TransientHandle> for ObjectHandle {
-    fn from(h: TransientHandle) -> Self {
-        Self::Transient(h)
-    }
-}
-
-impl From<PersistentHandle> for ObjectHandle {
-    fn from(h: PersistentHandle) -> Self {
-        Self::Persistent(h)
     }
 }
 

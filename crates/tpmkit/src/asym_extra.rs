@@ -46,7 +46,7 @@ use crate::commands::{ResponseError, success_response};
 use crate::constants::{Alg, CommandCode, EccCurve};
 use crate::framing::{AuthorizationCommand, FramingError, SessionsTag, build_command};
 use crate::marshal::{MarshalError, Reader, Writer};
-use crate::operate::{KeyHandle, OperateError, OperateLimits, SharedPoint, hash_digest_size};
+use crate::operate::{ObjectHandle, OperateError, OperateLimits, SharedPoint, hash_digest_size};
 use crate::secret::SecretBytes;
 use crate::structs::{
     EccPoint, EccScheme, KdfScheme, ObjectAttributes, Public, PublicBody, RsaScheme, StructError,
@@ -203,7 +203,7 @@ fn build_plain(
 fn build_authorized(
     out: &mut [u8],
     code: CommandCode,
-    key: KeyHandle,
+    key: ObjectHandle,
     authorizations: &[AuthorizationCommand<'_>],
     parameters: &[u8],
     limits: &OperateLimits,
@@ -271,7 +271,7 @@ fn read_shared_point(
 #[derive(Debug, Clone, Copy)]
 pub struct RsaEncryptRequest<'a> {
     /// `keyHandle`.
-    pub key: KeyHandle,
+    pub key: ObjectHandle,
     /// The public area of that key.
     pub public: &'a Public,
     /// `message`, the plaintext.
@@ -427,7 +427,7 @@ pub struct EcdhKeyGenOutput {
 #[derive(Debug, Clone, Copy)]
 pub struct EcdhKeyGenRequest<'a> {
     /// `keyHandle`.
-    pub key: KeyHandle,
+    pub key: ObjectHandle,
     /// The public area of that key.
     pub public: &'a Public,
 }
@@ -648,7 +648,7 @@ pub struct TwoPhaseOutput {
 #[derive(Debug, Clone, Copy)]
 pub struct ZGen2PhaseRequest<'a> {
     /// `keyA`, the caller's static key.
-    pub key: KeyHandle,
+    pub key: ObjectHandle,
     /// The public area of that key.
     pub public: &'a Public,
     /// `inQsB`, the other party's static public key.
@@ -789,7 +789,7 @@ pub struct CommitOutput {
 #[derive(Debug, Clone, Copy)]
 pub struct CommitRequest<'a> {
     /// `signHandle`.
-    pub key: KeyHandle,
+    pub key: ObjectHandle,
     /// The public area of that key.
     pub public: &'a Public,
     /// `P1`; [`EccPoint::default`] is the Empty Point, which leaves it out.
