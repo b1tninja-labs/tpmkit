@@ -361,8 +361,8 @@ One error enum for the key layer, carrying the TPM's response code as data and a
 | `AuthFailed { counted }` | authorization did not match | `TPM_RC_AUTH_FAIL` increments `failedTries`; `TPM_RC_BAD_AUTH` is an authorization failure that does **not** (P1 §19.8.3 NOTE 2) |
 | `Locked` | the TPM is in lockout mode and a DA-protected authValue was used | `TPM_RC_LOCKOUT` (P1 §19.8) |
 | `PolicyFailed` | a policy session did not satisfy the object | `TPM_RC_POLICY`: DA protection not involved (P1 §19.8.3) |
-| `Rejected(code)` | the TPM refused the template, scheme, size, attribute, handle, range or space (`TPM_RC_SCHEME`, `_KEY`, `_ATTRIBUTES`, `_VALUE`, `_SIZE`, `_KEY_SIZE`, `_BINDING`, `_HANDLE`, `_RANGE`, `_HIERARCHY`, `_NV_DEFINED`, `_NV_SPACE`, `_ECC_POINT`, `_TICKET`, `_SESSION_HANDLES`) | as read in P3 §12, 14, 20, 24, 28 |
-| `Exhausted` | the TPM is out of object or session memory (`TPM_RC_OBJECT_MEMORY` and the session equivalents) | P2 response codes |
+| `Rejected(code)` | the TPM refused the template, scheme, size, attribute, handle, range or space (`TPM_RC_SCHEME`, `_KEY`, `_ATTRIBUTES`, `_VALUE`, `_SIZE`, `_KEY_SIZE`, `_BINDING`, `_HANDLE`, `_RANGE`, `_HIERARCHY`, `_NV_DEFINED`, `_NV_SPACE`, `_ECC_POINT`, `_TICKET`) | as read in P3 §12, 14, 20, 24, 28 |
+| `Exhausted` | the TPM is out of object or session memory or handles (`TPM_RC_OBJECT_MEMORY` and its equivalents, among them `TPM_RC_SESSION_HANDLES`: a session must be flushed first) | P2 response codes; P1 (session handle slots), P3 11.1 |
 | `NoResult` | `TPM_RC_NO_RESULT`; which commands return it was not checked | 01.59 P2 |
 | `Unsupported` | the capability query says the TPM lacks the algorithm or curve | P3 §30.2 |
 

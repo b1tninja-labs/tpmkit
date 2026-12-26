@@ -262,15 +262,14 @@ impl<E> From<TpmError> for Error<E> {
                 ResponseCode::NO_RESULT => Self::NoResult(error),
                 _ => Self::Tpm(error),
             },
-            TpmError::Warning { code } => match code {
-                // 6.1 lists this one with the refusals, not with the exhaustion.
-                ResponseCode::SESSION_HANDLES => Self::Rejected(error),
-                ResponseCode::OBJECT_MEMORY
-                | ResponseCode::SESSION_MEMORY
-                | ResponseCode::MEMORY
-                | ResponseCode::OBJECT_HANDLES => Self::Exhausted(error),
-                _ => Self::Tpm(error),
-            },
+            TpmError::Warning {
+                code:
+                    ResponseCode::SESSION_HANDLES
+                    | ResponseCode::OBJECT_MEMORY
+                    | ResponseCode::SESSION_MEMORY
+                    | ResponseCode::MEMORY
+                    | ResponseCode::OBJECT_HANDLES,
+            } => Self::Exhausted(error),
             _ => Self::Tpm(error),
         }
     }

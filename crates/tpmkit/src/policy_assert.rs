@@ -58,7 +58,7 @@ use crate::framing::{AuthorizationCommand, FramingError, SessionsTag, build_comm
 use crate::handles::{Handle, Name, NvIndexHandle, PolicySessionHandle};
 use crate::marshal::{Limit, MarshalError, Reader, Writer};
 use crate::operate::VerifiedTicket;
-use crate::policy::{PolicyError, PolicySession, SessionKind};
+use crate::policy::{PolicyError, PolicySession, SessionKind, refuse_extra_password};
 use crate::structs::{Signature, StructError, StructLimits};
 
 /// The size of a `TPM2B_TIMEOUT`: eight octets or less (Part 2 10.4.10, Table 88).
@@ -412,6 +412,7 @@ fn frame(
     parameters: &[u8],
     limits: &CommandLimits,
 ) -> Result<usize, AssertError> {
+    refuse_extra_password(code, authorizations)?;
     let tag = if authorizations.is_empty() {
         SessionsTag::NoSessions
     } else {

@@ -421,6 +421,41 @@ fn a_real_session_records_the_pcr_update_counter_and_refuses_a_change() {
 }
 
 #[test]
+fn a_recorded_counter_of_zero_counts_as_not_set() {
+    // Part 3 23.7: the TPM compares only `if session->pcrCounter != 0`, and records the current value again.
+    let c = TestCrypto::new();
+    let d = h(&[b"digest"]);
+    let mut s = session(SessionKind::Real);
+    for counter in [0, 1] {
+        s.policy_pcr(
+            &c,
+            &selection(),
+            PcrDigestInput::Digest(&d),
+            Some(counter),
+            &limits(),
+        )
+        .unwrap();
+    }
+    assert_eq!(s.pcr_update_counter(), Some(1));
+    let e = s
+        .policy_pcr(
+            &c,
+            &selection(),
+            PcrDigestInput::Digest(&d),
+            Some(0),
+            &limits(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        e,
+        PolicyError::PcrChanged {
+            recorded: 1,
+            current: 0
+        }
+    );
+}
+
+#[test]
 fn a_trial_session_does_not_track_the_counter() {
     let c = TestCrypto::new();
     let d = h(&[b"digest"]);
@@ -818,6 +853,21 @@ fn nv_command_has_three_handles_a_required_authorization_and_three_parameters() 
             &limits()
         ),
         Err(PolicyError::AuthorizationRequired)
+    );
+    // a password authorizes `authHandle` and nothing else
+    assert_eq!(
+        build_policy_nv(
+            &mut out,
+            owner,
+            nv,
+            handle(),
+            &[],
+            0,
+            EaOperand::EQ,
+            &[auth[0], auth[0]],
+            &limits()
+        ),
+        Err(PolicyError::ExtraAuthorization)
     );
 }
 

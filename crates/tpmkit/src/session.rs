@@ -521,7 +521,8 @@ pub enum AuthTrim {
 pub enum EmptyKeyHmac {
     /// Compute the HMAC under an empty key and send it.
     Compute,
-    /// Send a zero-length `hmac`; the TPM then answers with a zero-length one.
+    /// Send a zero-length `hmac`. The TPM answers with a zero-length one only if its response key is empty too (Part 4
+    /// `ComputeResponseHMAC`); after a command that set a non-empty `authValue` it sends an HMAC, which is checked.
     Omit,
 }
 
@@ -1434,8 +1435,9 @@ pub struct SessionEntry<'s, 'a> {
 
 /// A command ready for [`build_command`], from [`authorize_command`].
 pub struct ProtectedCommand {
-    /// The parameters for the wire: the first one encrypted when a session has `decrypt`.
-    pub parameters: Vec<u8>,
+    /// The parameters for the wire: the first one encrypted when a session has `decrypt`, all of them in the clear
+    /// otherwise, so they are held as a secret and wiped on drop.
+    pub parameters: SecretBytes,
     /// One block per session, in the order given.
     pub authorizations: Vec<IssuedAuthorization>,
     /// What the response is checked and decrypted with.
@@ -1697,7 +1699,8 @@ pub fn authorize_command<C: Crypto + ?Sized>(
     }
 
     // Parameters are encrypted before any cpHash is computed (Part 1 21.1).
-    let mut parameters = command.parameters.to_vec();
+    // Held as a secret from the first copy on, so that every return below wipes it.
+    let mut parameters = SecretBytes::new(command.parameters.to_vec());
     if let (Some(i), Some(range)) = (decrypt, data) {
         let e = &entries[i];
         let value = e
@@ -1709,18 +1712,14 @@ pub fn authorize_command<C: Crypto + ?Sized>(
             nonce_newer: &nonces[i],
             nonce_older: &e.session.nonce_tpm,
         };
-        if let Err(err) = transform(
+        transform(
             crypto,
             knobs,
             e.session.symmetric,
             kdf,
-            &mut parameters[range],
+            &mut parameters.expose_mut()[range],
             true,
-        ) {
-            // not all of it may be ciphertext yet
-            parameters.fill(0);
-            return Err(err);
-        }
+        )?;
     }
 
     // nonceTPMdecrypt and nonceTPMencrypt, for the first authorization session only (19.6.5).
@@ -1745,7 +1744,7 @@ pub fn authorize_command<C: Crypto + ?Sized>(
             e.session.alg,
             command.code,
             command.names,
-            &parameters,
+            parameters.expose(),
         )?;
         let key = e.session.role_key(&e.role);
         let attrs = [e.attributes.raw()];
@@ -1873,9 +1872,9 @@ impl ExpectedResponse {
                 count: ok.authorizations.len(),
             });
         }
-        let mut parameters = ok.parameters.to_vec();
+        let mut parameters = SecretBytes::new(ok.parameters.to_vec());
         if let Some(d) = &self.decryption {
-            let range = first_sized(&parameters)?;
+            let range = first_sized(parameters.expose())?;
             let s = &sessions[d.index];
             let kdf = SessionKdf {
                 hash: s.alg,
@@ -1883,19 +1882,15 @@ impl ExpectedResponse {
                 nonce_newer: &rolls[d.index].0,
                 nonce_older: &self.sent[d.index].1,
             };
-            let result = transform(
+            transform(
                 crypto,
                 self.knobs,
                 s.symmetric,
                 kdf,
-                &mut parameters[range],
+                &mut parameters.expose_mut()[range],
                 false,
-            );
-            if let Err(err) = result {
-                parameters.fill(0);
-                return Err(err);
-            }
+            )?;
         }
-        Ok((SecretBytes::new(parameters), rolls))
+        Ok((parameters, rolls))
     }
 }
