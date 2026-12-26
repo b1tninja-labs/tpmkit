@@ -11,6 +11,7 @@ use super::{
 use crate::auth::{AuthValue, PasswordAuthorization, check_password_response};
 use crate::commands::{CommandLimits, Position, ResponseError, TpmError, success_response};
 use crate::constants::CommandCode;
+use crate::crypto::Crypto;
 use crate::framing::{
     FramingError, FramingLimits, Response, SessionsTag, SuccessResponse, parse_response,
 };
@@ -42,6 +43,7 @@ pub trait Steps {
     fn accept(
         &mut self,
         response: &SuccessResponse<'_>,
+        crypto: &dyn Crypto,
         limits: &CommandLimits,
     ) -> Result<(), FailureKind>;
 }
@@ -261,7 +263,13 @@ impl<F: Flow> Op<F> {
         }
     }
 
-    fn command_reply(&mut self, sent: Sent, response: &[u8], limits: &CommandLimits) {
+    fn command_reply(
+        &mut self,
+        sent: Sent,
+        response: &[u8],
+        crypto: &dyn Crypto,
+        limits: &CommandLimits,
+    ) {
         self.register(sent, response);
         let at = Some(self.step_id(sent));
         let parsed = match parse_response(response, sent.response_handles, &limits.framing) {
@@ -295,7 +303,7 @@ impl<F: Flow> Op<F> {
                 }
                 self.count(sent, AttemptStatus::NotCounted);
                 if self.failure.is_none() {
-                    if let Err(kind) = self.steps.accept(&success, limits) {
+                    if let Err(kind) = self.steps.accept(&success, crypto, limits) {
                         self.fail(kind, at, None);
                     }
                 }
@@ -406,7 +414,9 @@ impl<F: Flow> Operation for Op<F> {
         match core::mem::replace(&mut self.pending, Pending::None) {
             Pending::None => self.fail(FailureKind::Misuse, None, None),
             Pending::Flush => self.flush_reply(response, &env.limits.framing),
-            Pending::Command(sent) => self.command_reply(sent, response, env.limits),
+            Pending::Command(sent) => {
+                self.command_reply(sent, response, &*env.crypto, env.limits);
+            }
         }
     }
 

@@ -5,6 +5,7 @@ use super::exec::{Auth, OperationCommand, exec};
 use super::op::{Flow, Step, Steps};
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
+use crate::crypto::Crypto;
 use crate::framing::SuccessResponse;
 use crate::handles::{Name, TransientHandle};
 use crate::keys::Cause;
@@ -17,6 +18,15 @@ pub struct Single<'a, C> {
     pub command: C,
     /// One authorization per handle that needs one, in handle order.
     pub auths: &'a [Auth<'a>],
+}
+
+/// [`Single`] for a command with one authorized handle, holding the authorization itself.
+#[derive(Debug)]
+pub struct Authorized<'a, C> {
+    /// The command.
+    pub command: C,
+    /// The authorization of its handle.
+    pub auth: Auth<'a>,
 }
 
 /// What a command that loads an object answers.
@@ -73,16 +83,37 @@ impl<'a, C: OperationCommand> Flow for Single<'a, C> {
 
     fn into_parts(self) -> (Self::State, bool) {
         let state = SingleState {
-            flow: self,
+            command: self.command,
+            auths: Given::Slice(self.auths),
             reply: None,
         };
         (state, false)
     }
 }
 
-/// [`Single`] under way.
+impl<'a, C: OperationCommand> Flow for Authorized<'a, C> {
+    type Output = C::Reply;
+    type State = SingleState<'a, C>;
+
+    fn into_parts(self) -> (Self::State, bool) {
+        let state = SingleState {
+            command: self.command,
+            auths: Given::One(self.auth),
+            reply: None,
+        };
+        (state, false)
+    }
+}
+
+enum Given<'a> {
+    Slice(&'a [Auth<'a>]),
+    One(Auth<'a>),
+}
+
+/// [`Single`] or [`Authorized`] under way.
 pub struct SingleState<'a, C: OperationCommand> {
-    flow: Single<'a, C>,
+    command: C,
+    auths: Given<'a>,
     reply: Option<C::Reply>,
 }
 
@@ -97,18 +128,22 @@ impl<C: OperationCommand> Steps for SingleState<'_, C> {
         if let Some(reply) = self.reply.take() {
             return Ok(Step::Finished(reply));
         }
-        let command = &self.flow.command;
-        exec(command, self.flow.auths, limits, out)
+        let auths = match &self.auths {
+            Given::Slice(auths) => auths,
+            Given::One(auth) => core::slice::from_ref(auth),
+        };
+        exec(&self.command, auths, limits, out)
             .map(Step::Send)
-            .map_err(|kind| (Some(command.code()), kind))
+            .map_err(|kind| (Some(self.command.code()), kind))
     }
 
     fn accept(
         &mut self,
         response: &SuccessResponse<'_>,
+        crypto: &dyn Crypto,
         limits: &CommandLimits,
     ) -> Result<(), FailureKind> {
-        let reply = self.flow.command.parse_reply(response, limits);
+        let reply = self.command.parse_reply(response, crypto, limits);
         self.reply = Some(reply.map_err(FailureKind::Reply)?);
         Ok(())
     }
@@ -194,13 +229,14 @@ where
     fn accept(
         &mut self,
         response: &SuccessResponse<'_>,
+        crypto: &dyn Crypto,
         limits: &CommandLimits,
     ) -> Result<(), FailureKind> {
         match core::mem::replace(&mut self.stage, Stage::Over) {
             Stage::Load(then) => {
                 let loaded = self
                     .load
-                    .parse_reply(response, limits)
+                    .parse_reply(response, crypto, limits)
                     .map_err(FailureKind::Reply)?;
                 if self.expect_name.is_some_and(|n| n != *loaded.name()) {
                     return Err(FailureKind::NameMismatch);
@@ -210,7 +246,7 @@ where
             }
             Stage::Use(command) => {
                 let reply = command
-                    .parse_reply(response, limits)
+                    .parse_reply(response, crypto, limits)
                     .map_err(FailureKind::Reply)?;
                 self.stage = Stage::Finished(reply);
                 Ok(())

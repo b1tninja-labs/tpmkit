@@ -13,6 +13,11 @@ design choice of ours and says so. Anything not read is `[open]` and names the s
 command code, handle value or algorithm identifier is stated from memory**, and none is stated here at all: where a
 number exists it is in the TCG text, not in this file.
 
+**Built since (2026-12-25).** The password form of sections 4 and 5 is in `src/keys/` (`KeyOps`) on
+`src/operation/`, so "nothing here is built" above is history. Names differ from the sketches: `open` is
+`KeyOps::open`, `public` is `keys::public_key`, `quote` and `capabilities` are not `KeyOps` methods. Storage (parent)
+keys have their own templates (`TemplateKey::RsaStorage`, `EccStorage`). Nothing has run against a TPM.
+
 ## 0. What was read, and from what
 
 The `tcg_*` tools of `primarysource` were not loaded in this session. The text was read from the extracted corpus the

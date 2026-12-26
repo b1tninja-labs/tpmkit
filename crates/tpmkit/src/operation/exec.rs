@@ -6,6 +6,7 @@ use super::FailureKind;
 use crate::auth::{AuthValue, PasswordAuthorization};
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
+use crate::crypto::Crypto;
 use crate::framing::{AuthorizationCommand, SessionsTag, SuccessResponse, build_command};
 use crate::handles::{Handle, Name};
 use crate::keys::Cause;
@@ -46,13 +47,15 @@ pub trait OperationCommand {
     ) -> Result<usize, MarshalError>;
     /// How many handles a success reply carries.
     fn response_handles(&self) -> usize;
-    /// Parse a success reply whose authorization acknowledgements have been checked.
+    /// Parse a success reply whose authorization acknowledgements have been checked. `crypto` is the one of
+    /// [`super::Env`], for a command that checks a Name.
     ///
     /// # Errors
     /// The [`Cause`] for a reply that does not parse.
     fn parse_reply(
         &self,
         response: &SuccessResponse<'_>,
+        crypto: &dyn Crypto,
         limits: &CommandLimits,
     ) -> Result<Self::Reply, Cause>;
 }

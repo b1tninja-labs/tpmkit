@@ -2,8 +2,10 @@
 //! peer: the expected values are built by hand from the table bit numbers (constructed). The check against what a TPM
 //! reports is not built here and stays ignored.
 
+mod object_vectors;
 mod support;
 
+use object_vectors::hex;
 use support::TestCrypto;
 use tpmkit::auth::AuthValue;
 use tpmkit::constants::{Alg, EccCurve};
@@ -323,4 +325,26 @@ impl Crypto for FailingHash {
 fn a_failed_hash_yields_no_auth_value() {
     let e = auth_value_from_passphrase(&FailingHash, HASH, &[b'a'; 40]).unwrap_err();
     assert_eq!(e, Error::Local(Cause::Crypto(CryptoError::Backend)));
+}
+
+/// A parent: `restricted` and `decrypt` SET, the NULL scheme, AES-128 in CFB mode (Part 2 11.1.7, Tables 196, 197).
+#[test]
+fn storage_templates_are_restricted_decryption_keys_with_a_symmetric_algorithm() {
+    let ecc = template(TemplateKey::EccStorage {
+        curve: EccCurve::NIST_P256,
+    });
+    assert_eq!(
+        marshalled(&ecc.public(&TestCrypto::new()).unwrap()),
+        hex("001A 0023 000B 00030072 0000 0006 0080 0043 0010 0003 0010 0000 0000")
+    );
+    let mut rsa = template(TemplateKey::RsaStorage { key_bits: 2048 });
+    rsa.no_da = NoDa::Exempt;
+    rsa.user_auth = UserAuth::PolicyOnly;
+    rsa.auth_policy = vec![0x11; 32];
+    let octets = marshalled(&rsa.public(&TestCrypto::new()).unwrap());
+    let mut expected = hex("003A 0001 000B 00030432 0020");
+    expected.extend([0x11; 32]);
+    expected.extend(hex("0006 0080 0043 0010 0800 00000000 0000"));
+    // Size 0x3A: type, nameAlg, attributes, a 32-octet policy, the parameters and an empty modulus.
+    assert_eq!(octets, expected);
 }

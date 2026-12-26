@@ -7,6 +7,7 @@ use core::fmt;
 use super::exec::{CommandHandle, OperationCommand};
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
+use crate::crypto::Crypto;
 use crate::framing::SuccessResponse;
 use crate::handles::{Handle, Name, PersistentHandle, TransientHandle};
 use crate::keys::{Cause, KeyBlob};
@@ -157,6 +158,7 @@ macro_rules! object_command {
             fn parse_reply(
                 &self,
                 $response: &SuccessResponse<'_>,
+                _crypto: &dyn Crypto,
                 _limits: &CommandLimits,
             ) -> Result<Self::Reply, Cause> {
                 let $limits = &self.limits;

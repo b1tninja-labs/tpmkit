@@ -3,11 +3,14 @@
 //!
 //! Every template here is for a key that stays in this TPM and whose private half the TPM generates: `fixedTPM`,
 //! `fixedParent` and `sensitiveDataOrigin` are SET; `restricted`, `stClear`, `adminWithPolicy`,
-//! `encryptedDuplication` and `x509sign` are CLEAR. A key signs, or it decrypts or agrees, never both. The TPM refuses
-//! such a key under a parent that has `fixedTPM` CLEAR. A storage (parent) key, a restricted key and a key that takes
-//! its secret from the caller are not made here: build a [`Public`] for those.
+//! `encryptedDuplication` and `x509sign` are CLEAR. A key signs, or it decrypts or agrees, or it is a storage (parent)
+//! key, never two of these. The TPM refuses such a key under a parent that has `fixedTPM` CLEAR. A storage key has
+//! `restricted` and `decrypt` SET, the NULL scheme and the fixed symmetric algorithm AES with a
+//! [`STORAGE_SYMMETRIC_KEY_BITS`]-bit key in CFB mode, which protects its children. A storage key made under another
+//! storage key must have that parent's `nameAlg` (Part 3 12.1). Restricted signing keys and keys that take their secret
+//! from the caller are not made here: build a [`Public`] for those.
 //!
-//! The rules checked here are those of TCG TPM 2.0 Library Rev 01.59 Part 1 19.6.4, Part 2 8.3 and 12.2.3, Part 3 12.1
+//! The rules checked here are those of TCG TPM 2.0 Library Rev 01.59 Part 1 19.6.4 and 23.2, Part 2 8.3, 11.1.7 and 12.2.3, Part 3 12.1
 //! and the Part 4 routines `AdjustAuthSize`, `CreateChecks`, `PublicAttributesValidation` and `SchemeChecks`
 //! (`docs/sources.md`, read log). Which algorithms, sizes and curves a TPM has, and the scheme a curve may require,
 //! are not checked: the TPM answers that.
@@ -25,6 +28,10 @@ use crate::structs::{
     EccParms, EccPoint, EccScheme, KdfScheme, ObjectAttributes, Public, PublicBody, RsaParms,
     RsaScheme, SensitiveCreate, SymDefObject,
 };
+
+/// The AES key size of a storage key made here. The specification asks a parent for a supported block cipher in CFB
+/// mode; the choice of AES and of 128 bits is this library's.
+pub const STORAGE_SYMMETRIC_KEY_BITS: u16 = 128;
 
 /// Whether a wrong authValue counts toward the TPM's dictionary-attack lockout (`TPMA_OBJECT.noDA`). There is no
 /// default: the counter and the lockout are shared by the whole TPM.
@@ -76,6 +83,16 @@ pub enum TemplateKey {
         curve: EccCurve,
         /// The key-exchange scheme.
         scheme: EccScheme,
+    },
+    /// An RSA storage key, the parent of other keys.
+    RsaStorage {
+        /// `keyBits`.
+        key_bits: u16,
+    },
+    /// An ECC storage key, the parent of other keys.
+    EccStorage {
+        /// `curveID`.
+        curve: EccCurve,
     },
 }
 
@@ -203,6 +220,10 @@ impl KeyTemplate {
                 check_hash(hash)?;
                 (ObjectAttributes::DECRYPT, ecc(curve, scheme))
             }
+            TemplateKey::RsaStorage { key_bits } => {
+                (STORAGE, parent(rsa(key_bits, RsaScheme::Null)))
+            }
+            TemplateKey::EccStorage { curve } => (STORAGE, parent(ecc(curve, EccScheme::Null))),
         };
 
         let mut attributes = ObjectAttributes(
@@ -296,6 +317,23 @@ fn check_hash(hash: Option<Alg>) -> Result<(), Error> {
         return Err(Error::local(TemplateError::SchemeHash));
     }
     Ok(())
+}
+
+const STORAGE: u32 = ObjectAttributes::RESTRICTED | ObjectAttributes::DECRYPT;
+
+/// `body` with the symmetric algorithm a parent needs.
+fn parent(mut body: PublicBody) -> PublicBody {
+    let symmetric = SymDefObject::Block {
+        algorithm: Alg::AES,
+        key_bits: STORAGE_SYMMETRIC_KEY_BITS,
+        mode: Alg::CFB,
+    };
+    match &mut body {
+        PublicBody::Rsa { parameters, .. } => parameters.symmetric = symmetric,
+        PublicBody::Ecc { parameters, .. } => parameters.symmetric = symmetric,
+        PublicBody::KeyedHash { .. } => {}
+    }
+    body
 }
 
 fn rsa(key_bits: u16, scheme: RsaScheme) -> PublicBody {

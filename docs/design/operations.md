@@ -8,7 +8,9 @@ Built since, the same day (`src/operation/`): sections 1 to 3, 5 (password only)
 `KeepLoaded`) and 7. Where the code differs: `Flow` is sealed and there is no `Cx`; `parse_reply` takes the
 `SuccessResponse` and returns a `keys::Cause`; `CommandHandle::name` is optional; there is no `encryptable`, `Owner`,
 `SessionPlan` or `sessions` field; `WithLoadedKey` takes `then_auths`, a slice, and its `then` is given a
-`TransientHandle` and may refuse. The text below is the design as written.
+`TransientHandle` and may refuse. Later additions: `parse_reply` is also given the caller's `Crypto` (for Name checks),
+the flow `Authorized` holds its one authorization, and `operate_commands.rs` and `keys::KeyOps` add the sign, decrypt,
+agreement and key-layer commands. The text below is the design as written.
 
 No new TPM fact is introduced. Where a statement about the TPM is needed it points at a repository file that records the
 reading. "Inference" marks a conclusion of ours that a simulator has to confirm.

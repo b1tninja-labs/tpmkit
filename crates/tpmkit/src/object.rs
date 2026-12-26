@@ -126,6 +126,8 @@ pub enum ObjectError {
     NoName,
     /// Sessions were given to a command that allows none.
     SessionsNotAllowed,
+    /// The key named as a parent is not a restricted decryption key.
+    NotParent,
     /// The object is not an asymmetric key, so it has no public key to export.
     NoPublicKey {
         /// Its `type`.
@@ -153,6 +155,7 @@ impl fmt::Display for ObjectError {
             ),
             Self::NoName => f.write_str("a public area with nameAlg TPM_ALG_NULL has no Name"),
             Self::SessionsNotAllowed => f.write_str("the command allows no session"),
+            Self::NotParent => f.write_str("the key is not a restricted decryption key"),
             Self::NoPublicKey { kind } => {
                 write!(f, "object type {:#06x} has no public key", kind.raw())
             }

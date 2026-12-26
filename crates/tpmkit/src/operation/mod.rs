@@ -9,8 +9,10 @@
 //! 3. There is no I/O, no executor and no flush on `Drop`: a caller that drops an operation before [`Next::Done`]
 //!    finds what is left in the TPM in [`Operation::live`].
 //!
-//! This part of the design is built: password authorization only, in [`Single`] and [`WithLoadedKey`], with the
-//! commands of [`crate::object`]. HMAC and policy sessions, and parameter encryption, are not.
+//! This part of the design is built: password authorization only, in [`Single`], [`Authorized`] and
+//! [`WithLoadedKey`], with the commands of [`crate::object`] and, for signing, decryption and key agreement, of
+//! [`crate::operate`]. HMAC and policy sessions, and parameter encryption, are not. The operations of the key layer
+//! are made by [`crate::keys::KeyOps`].
 //!
 //! The command and response buffers are secret-bearing: a password command holds the authValue. [`run`] wipes both
 //! after every exchange; a caller with its own loop has to do that itself.
@@ -26,6 +28,7 @@ mod exec;
 mod flows;
 mod object_commands;
 mod op;
+mod operate_commands;
 
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -33,12 +36,13 @@ use core::fmt;
 
 pub use drive::{Buffers, RunError, run};
 pub use exec::{Auth, CommandHandle, OperationCommand};
-pub use flows::{KeepLoaded, LoadedObject, Single, WithLoadedKey};
+pub use flows::{Authorized, KeepLoaded, LoadedObject, Single, WithLoadedKey};
 pub use object_commands::{
     CreateKey, CreatePrimary, CreatedKey, CreatedPrimary, CreationRecord, EvictObject, FlushObject,
     LoadKey, ReadPublic, ReadPublicArea,
 };
 pub use op::Op;
+pub use operate_commands::{DecryptRsa, SharePoint, SignDigest};
 
 use crate::commands::{CommandLimits, ResponseError, TpmError};
 use crate::constants::CommandCode;
@@ -212,7 +216,8 @@ impl Failure {
         Some(match self.kind {
             FailureKind::Build(e) => Error::local(e),
             FailureKind::Marshal(e) => Error::local(e),
-            FailureKind::Command(c) => Error::Local(c),
+            // The second is a comparison with what the caller expected, not a reply that does not parse.
+            FailureKind::Command(c) | FailureKind::Reply(c @ Cause::Stored(_)) => Error::Local(c),
             FailureKind::Response(e) => Error::reply(e),
             FailureKind::Reply(c) => Error::reply(c),
             FailureKind::NameMismatch => Error::local(StoredError::KeyMismatch),
