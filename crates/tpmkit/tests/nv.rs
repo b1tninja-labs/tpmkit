@@ -220,6 +220,20 @@ fn admin_commands_wire_and_reject_a_password_for_the_index() {
     assert_eq!(out[10..14], INDEX.to_be_bytes());
     assert_eq!(out[14..18], PLATFORM.to_be_bytes());
 
+    // an HMAC session is no more a policy session than a password is
+    let hmac_session = AuthorizationCommand {
+        session_handle: 0x0200_0000,
+        ..policy_block()
+    };
+    assert_eq!(
+        change.build(&mut [0u8; 128], &[hmac_session], &limits()),
+        Err(NvError::PolicySessionRequired)
+    );
+    assert_eq!(
+        special.build(&mut [0u8; 128], &[hmac_session, platform], &limits()),
+        Err(NvError::PolicySessionRequired)
+    );
+
     for command in [&change, &special] {
         let auth = AuthValue::from_raw(Vec::new());
         let sessions = [PasswordAuthorization::new(&auth); 2];

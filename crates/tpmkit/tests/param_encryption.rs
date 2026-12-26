@@ -1042,3 +1042,83 @@ fn a_command_without_a_sized_first_parameter_takes_no_parameter_encryption() {
         assert_eq!(x.session.state(), SessionState::Ready);
     }
 }
+
+/// Every command whose first parameter is not a `TPM2B_`, read from the Part 3 command and response tables and not from
+/// the lists in the code. Left out: the four that take no sessions (`Startup`, `ContextSave`, `ContextLoad`,
+/// `FlushContext`). A session that would decrypt or encrypt such a parameter area is refused.
+#[test]
+fn every_unsized_first_parameter_of_part_3_refuses_parameter_encryption() {
+    let unsized_command = [
+        CommandCode::SHUTDOWN,
+        CommandCode::SELF_TEST,
+        CommandCode::INCREMENTAL_SELF_TEST,
+        CommandCode::ECC_PARAMETERS,
+        CommandCode::ENCRYPT_DECRYPT,
+        CommandCode::GET_RANDOM,
+        CommandCode::EC_EPHEMERAL,
+        CommandCode::SET_COMMAND_CODE_AUDIT_STATUS,
+        CommandCode::PCR_EXTEND,
+        CommandCode::PCR_READ,
+        CommandCode::PCR_ALLOCATE,
+        CommandCode::POLICY_OR,
+        CommandCode::POLICY_LOCALITY,
+        CommandCode::POLICY_COMMAND_CODE,
+        CommandCode::POLICY_NV_WRITTEN,
+        CommandCode::HIERARCHY_CONTROL,
+        CommandCode::CLEAR_CONTROL,
+        CommandCode::DICTIONARY_ATTACK_PARAMETERS,
+        CommandCode::PP_COMMANDS,
+        CommandCode::SET_ALGORITHM_SET,
+        CommandCode::FIRMWARE_READ,
+        CommandCode::EVICT_CONTROL,
+        CommandCode::CLOCK_SET,
+        CommandCode::CLOCK_RATE_ADJUST,
+        CommandCode::GET_CAPABILITY,
+        CommandCode::TEST_PARMS,
+        CommandCode::NV_SET_BITS,
+        CommandCode::NV_READ,
+        CommandCode::AC_GET_CAPABILITY,
+        CommandCode::ACT_SET_TIMEOUT,
+    ];
+    let unsized_response = [
+        CommandCode::INCREMENTAL_SELF_TEST,
+        CommandCode::ECC_PARAMETERS,
+        CommandCode::EVENT_SEQUENCE_COMPLETE,
+        CommandCode::VERIFY_SIGNATURE,
+        CommandCode::SIGN,
+        CommandCode::PCR_EVENT,
+        CommandCode::PCR_READ,
+        CommandCode::PCR_ALLOCATE,
+        CommandCode::FIELD_UPGRADE_DATA,
+        CommandCode::READ_CLOCK,
+        CommandCode::GET_CAPABILITY,
+        CommandCode::AC_GET_CAPABILITY,
+        CommandCode::AC_SEND,
+    ];
+    let a = auth();
+    let cases = unsized_command
+        .map(|code| (code, true, false))
+        .into_iter()
+        .chain(unsized_response.map(|code| (code, false, true)));
+    for (code, decrypt, encrypt) in cases {
+        let mut x = session(1, SessionSymmetric::Xor { hash: Alg::SHA256 });
+        let names = [name()];
+        // reads as a `TPM2B_` of two octets, so only the list of commands can refuse it
+        let parameters = [0u8, 2, 0xAA, 0xBB];
+        let refused = authorize_command(
+            &mut TestCrypto::new(),
+            knobs(),
+            &CommandParts {
+                code,
+                names: &names,
+                parameters: &parameters,
+            },
+            &mut [entry(&mut x, authorization(&a), decrypt, encrypt)],
+        );
+        assert_eq!(
+            refused.map(|_| ()),
+            Err(SessionError::ParameterNotSized { len: 4 }),
+            "{code:?} decrypt={decrypt}"
+        );
+    }
+}

@@ -384,13 +384,23 @@ pub fn build_certify(
 
 /// The response parameters of `TPM2_Quote` and of `TPM2_Certify` (Tables 91 and 87, the same layout): the
 /// `TPM2B_ATTEST` and the `TPMT_SIGNATURE`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Attestation<'a> {
     /// `attestationData` exactly as received: the signed octets. Nothing in it is checked until [`check_quote`] or
     /// [`check_certify`].
     pub signed: &'a [u8],
     /// The signature over [`Attestation::signed`].
     pub signature: Signature,
+}
+
+/// The signed octets print as a length: the response of `TPM2_NV_Certify` has the same layout and they hold NV contents.
+impl fmt::Debug for Attestation<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Attestation")
+            .field("signed_len", &self.signed.len())
+            .field("signature", &self.signature)
+            .finish()
+    }
 }
 
 /// Parse the parameter area of either response (for a caller that has framed, and if need be decrypted, it already).
@@ -440,7 +450,7 @@ pub struct ClockInfo {
 }
 
 /// `TPMU_ATTEST` (Table 131) with its selector, `type`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Attested<'a> {
     /// `TPM_ST_ATTEST_CERTIFY`: `TPMS_CERTIFY_INFO` (Table 123).
     Certify {
@@ -463,6 +473,32 @@ pub enum Attested<'a> {
         /// The octets of the union member.
         body: &'a [u8],
     },
+}
+
+/// An uninterpreted member prints as a length: for `TPM_ST_ATTEST_NV` it holds the contents of an NV Index.
+impl fmt::Debug for Attested<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Certify {
+                name,
+                qualified_name,
+            } => f
+                .debug_struct("Certify")
+                .field("name", name)
+                .field("qualified_name", qualified_name)
+                .finish(),
+            Self::Quote { selection, digest } => f
+                .debug_struct("Quote")
+                .field("selection", selection)
+                .field("digest", digest)
+                .finish(),
+            Self::Other { kind, body } => f
+                .debug_struct("Other")
+                .field("kind", kind)
+                .field("body_len", &body.len())
+                .finish(),
+        }
+    }
 }
 
 impl Attested<'_> {

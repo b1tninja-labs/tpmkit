@@ -361,6 +361,16 @@ fn test_parms_marshals_each_type() {
             }),
             "8001 00000018 0000018a 0023 0006 0080 0043 0010 0003 0010",
         ),
+        // scheme (ECDSA, SHA-256) and kdf (KDF1_SP800_56A, SHA-384) differ, so their order shows
+        (
+            PublicParms::Ecc(EccParms {
+                symmetric: SymDefObject::Null,
+                scheme: EccScheme::Ecdsa { hash: Alg::SHA256 },
+                curve: EccCurve::NIST_P256,
+                kdf: KdfScheme::Kdf1Sp80056a { hash: Alg::SHA384 },
+            }),
+            "8001 00000018 0000018a 0023 0010 0018 000b 0003 0020 000c",
+        ),
         (
             PublicParms::KeyedHash(KeyedHashParms {
                 scheme: KeyedHashScheme::Null,

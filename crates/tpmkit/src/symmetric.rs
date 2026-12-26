@@ -48,7 +48,8 @@
 //!
 //! Every command here except `EncryptDecrypt` has a sized first parameter. `EncryptDecrypt` starts with `decrypt`, so
 //! a session must not be asked to encrypt its command parameters: use `EncryptDecrypt2`, which exists for that
-//! (Part 3 15.3). [`crate::session`] looks only at the octets and would not always refuse it.
+//! (Part 3 15.3). [`crate::session::authorize_command`] answers such a request with
+//! [`crate::session::SessionError::ParameterNotSized`].
 //!
 //! # What is left to the TPM
 //!

@@ -43,8 +43,8 @@
 //! # Checks before sending
 //!
 //! A combination that the text refuses whatever the state of the TPM is a typed [`HierarchyError`] and builds nothing:
-//! `TPM_RH_NULL` as any hierarchy here, an authorization that may never change the enable named (24.2), lockout
-//! authorization to CLEAR `disableClear` (24.7), and a policy whose size does not fit its hash (24.3). Everything that
+//! `TPM_RH_NULL` as any hierarchy here, an authorization that may never change the enable named or a SET of `phEnable`
+//! (24.2), lockout authorization to CLEAR `disableClear` (24.7), and a policy whose size does not fit its hash (24.3). Everything that
 //! depends on state is left to the TPM: a disabled hierarchy, a `Clear` disabled by `ClearControl`, Physical Presence,
 //! and a `newAuth` longer than the digest of the TPM's context integrity hash, which the caller bounds with
 //! [`HierarchyLimits::auth`].
@@ -135,6 +135,8 @@ pub enum HierarchyError {
         /// The enable named.
         enable: u32,
     },
+    /// `TPM2_HierarchyControl` may CLEAR `phEnable` but not SET it (Part 3 24.2).
+    CannotSetPlatformEnable,
     /// Lockout authorization may SET `disableClear` but not CLEAR it (Part 3 24.7).
     LockoutCannotEnableClear,
     /// The policy hash has no digest size known here.
@@ -189,6 +191,9 @@ impl fmt::Display for HierarchyError {
                 f,
                 "authorization of {authority:#010x} cannot change the enable {enable:#010x}"
             ),
+            Self::CannotSetPlatformEnable => {
+                f.write_str("TPM2_HierarchyControl cannot set phEnable")
+            }
             Self::LockoutCannotEnableClear => {
                 f.write_str("lockout authorization cannot clear disableClear")
             }
@@ -270,12 +275,14 @@ impl HierarchyCommand {
 
     /// `TPM2_HierarchyControl`: SET (`state` true) or CLEAR an enable, authorized by `authority`.
     ///
-    /// Platform authorization may change any enable; owner and endorsement authorization only their own (Part 3 24.2).
+    /// Platform authorization may change any enable; owner and endorsement authorization only their own. `phEnable` may be
+    /// cleared with this command and never set (Part 3 24.2).
     /// Whether the change is allowed now (for one, only platform authorization may SET `shEnable` or `ehEnable` again) is
     /// the TPM's check. Clearing an enable flushes the objects of that hierarchy.
     ///
     /// # Errors
-    /// [`HierarchyError::NullHierarchy`], [`HierarchyError::WrongAuthority`].
+    /// [`HierarchyError::NullHierarchy`], [`HierarchyError::WrongAuthority`],
+    /// [`HierarchyError::CannotSetPlatformEnable`].
     pub fn control(
         authority: Hierarchy,
         enable: Enable,
@@ -291,6 +298,9 @@ impl HierarchyCommand {
                 authority: authority_handle.raw(),
                 enable: target.raw(),
             });
+        }
+        if state && target == PermanentValueHandle::PLATFORM {
+            return Err(HierarchyError::CannotSetPlatformEnable);
         }
         let mut parameters = [0u8; 5];
         let mut w = Writer::new(&mut parameters);
@@ -508,16 +518,24 @@ impl HierarchyCommand {
         Ok(Reader::new(parameters).finish()?)
     }
 
-    /// Parse the whole response of a password-authorized command.
+    /// Parse the whole response of a password-authorized command. Every command here needs an authorization, so the
+    /// response is tagged `TPM_ST_SESSIONS` (Part 3 6.1) and acknowledges it.
     ///
     /// # Errors
-    /// A TPM error as [`ResponseError::Tpm`], a bad acknowledgement, or as [`HierarchyCommand::parse_parameters`].
+    /// [`HierarchyError::MissingAuthorization`] for an empty `sent`, a TPM error as [`ResponseError::Tpm`], a response
+    /// without sessions, a bad acknowledgement, or as [`HierarchyCommand::parse_parameters`].
     pub fn parse_response(
         buf: &[u8],
         sent: &[PasswordAuthorization<'_>],
         limits: &HierarchyLimits,
     ) -> Result<(), HierarchyError> {
         let r = success_response(buf, 0, &limits.command.framing)?;
+        if sent.is_empty() {
+            return Err(HierarchyError::MissingAuthorization);
+        }
+        if r.tag != SessionsTag::Sessions {
+            return Err(ResponseError::Framing(FramingError::UnexpectedTag).into());
+        }
         check_password_response(sent, &r.authorizations).map_err(ResponseError::Auth)?;
         Self::parse_parameters(r.parameters)
     }

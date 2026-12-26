@@ -56,14 +56,14 @@ use core::fmt;
 
 use crate::auth::{AuthValue, PasswordAuthorization, PasswordCommand, has_extra_password};
 use crate::commands::{CommandLimits, ResponseError};
-use crate::constants::{Alg, CommandCode, PermanentHandle};
+use crate::constants::{Alg, CommandCode};
 use crate::crypto::Crypto;
 use crate::framing::{
     AuthorizationCommand, FramingError, SessionsTag, SuccessResponse, build_command,
 };
 use crate::handles::{
     HandleKindError, MAX_NAME_SIZE, Name, NameError, NvIndexHandle, PermanentValueHandle,
-    PublicAreaInput,
+    PolicySessionHandle, PublicAreaInput,
 };
 use crate::marshal::{Limit, MarshalError, Reader, Writer};
 use crate::object::Provision;
@@ -133,7 +133,7 @@ pub enum NvError {
         /// How many authorizations were given.
         given: usize,
     },
-    /// A password was given for the `ADMIN` authorization of an Index, which needs a policy session.
+    /// The `ADMIN` authorization of an Index was not given a policy session.
     PolicySessionRequired,
 }
 
@@ -784,8 +784,9 @@ impl NvCommand {
     /// octets written. What is written may be secret; the buffer is the caller's to wipe.
     ///
     /// # Errors
-    /// [`NvError::MissingAuthorization`], [`NvError::ExtraAuthorization`], [`NvError::PolicySessionRequired`] for a
-    /// password in the Index `ADMIN` position, or [`NvError::Framing`].
+    /// [`NvError::MissingAuthorization`], [`NvError::ExtraAuthorization`], [`NvError::PolicySessionRequired`] when the
+    /// block in the Index `ADMIN` position is not a policy session (Part 4 `IsPolicySessionRequired`), or
+    /// [`NvError::Framing`].
     pub fn build(
         &self,
         out: &mut [u8],
@@ -802,7 +803,7 @@ impl NvCommand {
         if self.admin_first()
             && authorizations
                 .first()
-                .is_some_and(|a| a.session_handle == PermanentHandle::RS_PW.raw())
+                .is_some_and(|a| PolicySessionHandle::new(a.session_handle).is_err())
         {
             return Err(NvError::PolicySessionRequired);
         }

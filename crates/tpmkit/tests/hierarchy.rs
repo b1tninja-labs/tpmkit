@@ -11,7 +11,8 @@ use tpmkit::commands::{CommandLimits, ResponseError};
 use tpmkit::constants::{Alg, CommandCode, SessionType};
 use tpmkit::crypto::Crypto;
 use tpmkit::framing::{
-    AuthorizationCommand, Response, SessionsTag, build_command, parse_command, parse_response,
+    AuthorizationCommand, FramingError, Response, SessionsTag, build_command, parse_command,
+    parse_response,
 };
 use tpmkit::handles::Name;
 use tpmkit::hierarchy::{
@@ -139,7 +140,6 @@ fn hierarchy_control_bytes_and_authorities() {
             Hierarchy::Endorsement,
             ENDORSEMENT,
         ),
-        (Hierarchy::Platform, PLATFORM, Hierarchy::Platform, PLATFORM),
         (Hierarchy::Owner, OWNER, Hierarchy::Owner, OWNER),
         (
             Hierarchy::Endorsement,
@@ -155,6 +155,17 @@ fn hierarchy_control_bytes_and_authorities() {
             assert_eq!(built(&c, b""), model_command(0x121, handle, b"", &params));
         }
     }
+    // phEnable may be CLEARed and not SET (Part 3 24.2)
+    let ph_enable = Enable::Hierarchy(Hierarchy::Platform);
+    let c = HierarchyCommand::control(Hierarchy::Platform, ph_enable, false).unwrap();
+    let mut params = PLATFORM.to_be_bytes().to_vec();
+    params.push(0);
+    assert_eq!(built(&c, b""), model_command(0x121, PLATFORM, b"", &params));
+    assert_eq!(
+        HierarchyCommand::control(Hierarchy::Platform, ph_enable, true).unwrap_err(),
+        HierarchyError::CannotSetPlatformEnable
+    );
+
     let c = HierarchyCommand::control(Hierarchy::Platform, Enable::PlatformNv, false).unwrap();
     let mut params = PLATFORM_NV.to_be_bytes().to_vec();
     params.push(0);
@@ -339,11 +350,21 @@ fn password_responses() {
         HierarchyCommand::parse_response(&error, &sent, &limits()),
         Err(HierarchyError::Response(ResponseError::Tpm(_)))
     ));
-    // no acknowledgement for a password that was sent
-    assert!(matches!(
-        HierarchyCommand::parse_response(&PASSWORD_OK, &[], &limits()),
-        Err(HierarchyError::Response(ResponseError::Auth(_)))
-    ));
+    // every command here needs an authorization, so an empty `sent` is a caller error, whatever the response
+    let no_sessions = [0x80, 0x01, 0, 0, 0, 10, 0, 0, 0, 0];
+    for response in [&no_sessions[..], &PASSWORD_OK[..]] {
+        assert_eq!(
+            HierarchyCommand::parse_response(response, &[], &limits()),
+            Err(HierarchyError::MissingAuthorization)
+        );
+    }
+    // and a success without sessions is not a success of one of them (Part 3 6.1)
+    assert_eq!(
+        HierarchyCommand::parse_response(&no_sessions, &sent, &limits()),
+        Err(HierarchyError::Response(ResponseError::Framing(
+            FramingError::UnexpectedTag
+        )))
+    );
     // a parameter where none belongs
     let extra = [
         0x80, 0x02, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0xFF, 0, 0, 0x01, 0, 0,

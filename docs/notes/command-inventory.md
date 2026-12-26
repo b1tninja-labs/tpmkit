@@ -6,8 +6,8 @@ State is as read on that day: `main` at `f0b9ccd`, a merge of `attest.rs` (Quote
 ## Totals
 
 120 commands (Part 3 command tables, clauses 9 to 34; `_TPM_Init` and `_TPM_Hash_*` are not commands).
-Built on `main`: 105. Policy commands without wire code, assigned to the Policy* work: 15 (`Policy_AC_SendSelect` among
-them). Not started: 0. Updated 2026-12-25 after batches B1 to B11.
+With wire code: 120, the 15 that were assigned to the Policy* work (`Policy_AC_SendSelect` among them) included. Not
+started: 0. Updated 2026-12-25 after batches B1 to B11 and the two policy batches (`policy_assert.rs`, `policy_state.rs`).
 
 ## Columns
 
@@ -27,7 +27,7 @@ them). Not started: 0. Updated 2026-12-25 after batches B1 to B11.
 | 10.3 | IncrementalSelfTest | 0x00000142 | 0/0 | - | optional | no: toTest | no: toDoList | built, `utility.rs` (2026-12-25) |
 | 10.4 | GetTestResult | 0x0000017C | 0/0 | - | optional | no params | yes: outData | built, `utility.rs` (2026-12-25) |
 | 11.1 | StartAuthSession | 0x00000176 | 2/1 | tpmKey, bind | optional | yes: nonceCaller | yes: nonceTPM | main (session.rs) |
-| 11.2 | PolicyRestart | 0x00000180 | 1/0 | sessionHandle | optional | no params | no params | assigned (Policy*) |
+| 11.2 | PolicyRestart | 0x00000180 | 1/0 | sessionHandle | optional | no params | no params | built, `policy_state.rs` (2026-12-25) |
 | 12.1 | Create | 0x00000153 | 1/0 | @parentHandle USER (1) | required | yes: inSensitive | yes: outPrivate | built, `object.rs` (2026-12-25) |
 | 12.2 | Load | 0x00000157 | 1/1 | @parentHandle USER (1) | required | yes: inPrivate | yes: name | built, `object.rs` (2026-12-25) |
 | 12.3 | LoadExternal | 0x00000167 | 0/1 | - | optional | yes: inPrivate | yes: name | built, `object_extra.rs` (2026-12-25) |
@@ -78,26 +78,26 @@ them). Not started: 0. Updated 2026-12-25 after batches B1 to B11.
 | 22.6 | PCR_SetAuthPolicy | 0x0000012C | 1/0 | @authHandle USER (1) | required | yes: authPolicy | no params | built, `pcr.rs` (2026-12-25) |
 | 22.7 | PCR_SetAuthValue | 0x00000183 | 1/0 | @pcrHandle USER (1) | required | yes: auth | no params | built, `pcr.rs` (2026-12-25) |
 | 22.8 | PCR_Reset | 0x0000013D | 1/0 | @pcrHandle USER (1) | required | no params | no params | built, `pcr.rs` (2026-12-25) |
-| 23.3 | PolicySigned | 0x00000160 | 2/0 | authObject, policySession | optional | yes: nonceTPM | yes: timeout | assigned (Policy*) |
-| 23.4 | PolicySecret | 0x00000151 | 2/0 | @authHandle USER (1), policySession | required | yes: nonceTPM | yes: timeout | assigned (Policy*) |
-| 23.5 | PolicyTicket | 0x00000172 | 1/0 | policySession | optional | yes: timeout | no params | assigned (Policy*) |
+| 23.3 | PolicySigned | 0x00000160 | 2/0 | authObject, policySession | optional | yes: nonceTPM | yes: timeout | built, `policy_assert.rs` (2026-12-25) |
+| 23.4 | PolicySecret | 0x00000151 | 2/0 | @authHandle USER (1), policySession | required | yes: nonceTPM | yes: timeout | built, `policy_assert.rs` (2026-12-25) |
+| 23.5 | PolicyTicket | 0x00000172 | 1/0 | policySession | optional | yes: timeout | no params | built, `policy_assert.rs` (2026-12-25) |
 | 23.6 | PolicyOR | 0x00000171 | 1/0 | policySession | optional | no: pHashList | no params | main (policy.rs) |
 | 23.7 | PolicyPCR | 0x0000017F | 1/0 | policySession | optional | yes: pcrDigest | no params | main (policy.rs) |
-| 23.8 | PolicyLocality | 0x0000016F | 1/0 | policySession | optional | no: locality | no params | assigned (Policy*) |
+| 23.8 | PolicyLocality | 0x0000016F | 1/0 | policySession | optional | no: locality | no params | built, `policy_state.rs` (2026-12-25) |
 | 23.9 | PolicyNV | 0x00000149 | 3/0 | @authHandle USER (1), nvIndex, policySession | required | yes: operandB | no params | main (policy.rs) |
-| 23.10 | PolicyCounterTimer | 0x0000016D | 1/0 | policySession | optional | yes: operandB | no params | assigned (Policy*) |
+| 23.10 | PolicyCounterTimer | 0x0000016D | 1/0 | policySession | optional | yes: operandB | no params | built, `policy_state.rs` (2026-12-25) |
 | 23.11 | PolicyCommandCode | 0x0000016C | 1/0 | policySession | optional | no: code | no params | main (policy.rs) |
-| 23.12 | PolicyPhysicalPresence | 0x00000187 | 1/0 | policySession | optional | no params | no params | assigned (Policy*) |
-| 23.13 | PolicyCpHash | 0x0000016E | 1/0 | policySession | optional | yes: cpHashA | no params | assigned (Policy*) |
-| 23.14 | PolicyNameHash | 0x00000170 | 1/0 | policySession | optional | yes: nameHash | no params | assigned (Policy*) |
-| 23.15 | PolicyDuplicationSelect | 0x00000188 | 1/0 | policySession | optional | yes: objectName | no params | assigned (Policy*) |
-| 23.16 | PolicyAuthorize | 0x0000016A | 1/0 | policySession | optional | yes: approvedPolicy | no params | assigned (Policy*) |
+| 23.12 | PolicyPhysicalPresence | 0x00000187 | 1/0 | policySession | optional | no params | no params | built, `policy_state.rs` (2026-12-25) |
+| 23.13 | PolicyCpHash | 0x0000016E | 1/0 | policySession | optional | yes: cpHashA | no params | built, `policy_state.rs` (2026-12-25) |
+| 23.14 | PolicyNameHash | 0x00000170 | 1/0 | policySession | optional | yes: nameHash | no params | built, `policy_state.rs` (2026-12-25) |
+| 23.15 | PolicyDuplicationSelect | 0x00000188 | 1/0 | policySession | optional | yes: objectName | no params | built, `policy_state.rs` (2026-12-25) |
+| 23.16 | PolicyAuthorize | 0x0000016A | 1/0 | policySession | optional | yes: approvedPolicy | no params | built, `policy_assert.rs` (2026-12-25) |
 | 23.17 | PolicyAuthValue | 0x0000016B | 1/0 | policySession | optional | no params | no params | main (policy.rs) |
 | 23.18 | PolicyPassword | 0x0000018C | 1/0 | policySession | optional | no params | no params | main (policy.rs) |
 | 23.19 | PolicyGetDigest | 0x00000189 | 1/0 | policySession | optional | no params | yes: policyDigest | main (policy.rs) |
-| 23.20 | PolicyNvWritten | 0x0000018F | 1/0 | policySession | optional | no: writtenSet | no params | assigned (Policy*) |
-| 23.21 | PolicyTemplate | 0x00000190 | 1/0 | policySession | optional | yes: templateHash | no params | assigned (Policy*) |
-| 23.22 | PolicyAuthorizeNV | 0x00000192 | 3/0 | @authHandle USER (1), nvIndex, policySession | required | no params | no params | assigned (Policy*) |
+| 23.20 | PolicyNvWritten | 0x0000018F | 1/0 | policySession | optional | no: writtenSet | no params | built, `policy_state.rs` (2026-12-25) |
+| 23.21 | PolicyTemplate | 0x00000190 | 1/0 | policySession | optional | yes: templateHash | no params | built, `policy_assert.rs` (2026-12-25) |
+| 23.22 | PolicyAuthorizeNV | 0x00000192 | 3/0 | @authHandle USER (1), nvIndex, policySession | required | no params | no params | built, `policy_assert.rs` (2026-12-25) |
 | 24.1 | CreatePrimary | 0x00000131 | 1/1 | @primaryHandle USER (1) | required | yes: inSensitive | yes: outPublic | built, `object.rs` (2026-12-25) |
 | 24.2 | HierarchyControl | 0x00000121 | 1/0 | @authHandle USER (1) | required | no: enable | no params | built, `hierarchy.rs` (2026-12-25) |
 | 24.3 | SetPrimaryPolicy | 0x0000012E | 1/0 | @authHandle USER (1) | required | yes: authPolicy | no params | built, `hierarchy.rs` (2026-12-25) |
@@ -138,7 +138,7 @@ them). Not started: 0. Updated 2026-12-25 after batches B1 to B11.
 | 31.16 | NV_Certify | 0x00000184 | 3/0 | @signHandle USER (1), @authHandle USER (2), nvIndex | required | yes: qualifyingData | yes: certifyInfo | built, `attest_extra.rs` (2026-12-25) |
 | 32.2 | AC_GetCapability | 0x00000194 | 1/0 | ac | optional | no: capability | no: moreData | built, `platform.rs` (2026-12-25) |
 | 32.3 | AC_Send | 0x00000195 | 3/0 | @sendObject DUP (1), @authHandle USER (2), ac | required | yes: acDataIn | no: acDataOut | built, `platform.rs` (2026-12-25) |
-| 32.4 | Policy_AC_SendSelect | 0x00000196 | 1/0 | policySession | required | yes: objectName | no params | assigned (Policy*) |
+| 32.4 | Policy_AC_SendSelect | 0x00000196 | 1/0 | policySession | required | yes: objectName | no params | built, `policy_state.rs` (2026-12-25) |
 | 33.2 | ACT_SetTimeout | 0x00000198 | 1/0 | @actHandle USER (1) | required | no: startTimeout | no params | built, `platform.rs` (2026-12-25) |
 | 34.2 | Vendor_TCG_Test | 0x20000000 | 0/0 | - | optional | yes: inputData | yes: outputData | built, `platform.rs` (2026-12-25) |
 
@@ -152,8 +152,8 @@ them). Not started: 0. Updated 2026-12-25 after batches B1 to B11.
 - `Policy_AC_SendSelect` prints tag `TPM_ST_SESSIONS` although its only handle needs no authorization. Recorded as printed.
 - Errata 1.8 2.8 adds sequence-object rejection (reference code) for handles of `Certify`, `CertifyCreation`,
   `ActivateCredential`, `AC_Send`. No command table change was noticed in the errata; only its 2.6 to 2.8 and headings were read.
-- Built-on-main limits: `StartAuthSession` is restricted (see the ROADMAP HMAC row); `PolicySigned` and `PolicySecret` have only the
-  client-side digest update in `policy.rs`, no wire builder, so they count as not built.
+- Built-on-main limits: `StartAuthSession` is restricted to HMAC sessions (see the ROADMAP HMAC row), so no policy or trial
+  session can be started with this crate.
 
 ## Command-code cross-check
 
@@ -183,8 +183,7 @@ own module. The order follows `docs/design/tpm-keys.md` (keys first: gate, locko
 10. **B10 `symmetric.rs`** (11): Hash, HMAC, MAC, HMAC_Start, MAC_Start, HashSequenceStart, SequenceUpdate, SequenceComplete, EventSequenceComplete, EncryptDecrypt2, EncryptDecrypt. Hash, MAC, sequences, symmetric cipher.
 11. **B11 `platform.rs`** (9): PP_Commands, SetAlgorithmSet, FieldUpgradeStart, FieldUpgradeData, FirmwareRead, AC_GetCapability, AC_Send, ACT_SetTimeout, Vendor_TCG_Test. Platform, firmware, vendor, AC, ACT.
 
-Policy* (not batched here, owned by the Policy work): PolicyRestart, PolicySigned, PolicySecret, PolicyTicket, PolicyLocality, PolicyCounterTimer, PolicyPhysicalPresence, PolicyCpHash, PolicyNameHash, PolicyDuplicationSelect, PolicyAuthorize, PolicyNvWritten, PolicyTemplate, PolicyAuthorizeNV, Policy_AC_SendSelect. `Policy_AC_SendSelect` is counted there by its name;
-reassign it to B11 if that work does not cover it.
+Policy* (not batched here, built by the Policy work in `policy.rs`, `policy_assert.rs` and `policy_state.rs`): PolicyRestart, PolicySigned, PolicySecret, PolicyTicket, PolicyLocality, PolicyCounterTimer, PolicyPhysicalPresence, PolicyCpHash, PolicyNameHash, PolicyDuplicationSelect, PolicyAuthorize, PolicyNvWritten, PolicyTemplate, PolicyAuthorizeNV, Policy_AC_SendSelect. `Policy_AC_SendSelect` is counted there by its name.
 
 ## How this was verified, and what was not
 

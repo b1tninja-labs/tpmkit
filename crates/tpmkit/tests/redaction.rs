@@ -782,6 +782,14 @@ fn certified_index_contents_are_never_shown() {
     let response = tpmkit::attest_extra::parse_nv_certify_parameters(&parameters, &limits).unwrap();
     assert_eq!(response.signed, signed);
     debug_is_clean(&response);
+
+    // The same octets through the types of `attest`, which keep an NV attestation uninterpreted.
+    let plain = tpmkit::attest::parse_attestation_parameters(&parameters, &limits.attest).unwrap();
+    assert_eq!(plain.signed, signed);
+    debug_is_clean(&plain);
+    let parsed = tpmkit::attest::Attest::parse(&signed, &limits.attest).unwrap();
+    debug_is_clean(&parsed);
+    debug_is_clean(&parsed.attested);
 }
 
 #[test]
@@ -920,9 +928,7 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("Public", "auth_policy"),
     ("RsaSignature", "sig"),
     ("EccSignature", "r, s"),
-    ("Attestation", "signed"), // what the signature covers, checked by any verifier
-    ("Attested", "digest, body"), // fields of the signed attestation
-    ("Attest", "extra_data"),  // the caller's nonce, echoed back
+    ("Attest", "extra_data"), // the caller's nonce, echoed back
     ("QuoteExpectation", "qualifying_data, pcr_values"), // a nonce and PCR values
     ("CertifyExpectation", "qualifying_data, public_area"), // a nonce and a public area
     ("HashCheckTicket", "digest"), // a ticket the TPM hands out in a response
@@ -951,8 +957,8 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("CommitRequest", "y2"),        // the y-coordinate of a base point; s2 is in SecretBytes
     ("Qualifiers", "nonce_tpm, cp_hash_a, policy_ref"), // a session nonce, a command digest and a public reference
     ("Authorized", "timeout"), // TPM-specific expiry octets; the ticket beside it redacts itself
-    ("BoundDigest", "bytes"),       // a cpHash or nameHash: a digest of command parameters or Names
-    ("PolicyContext", "locality"),  // a TPMA_LOCALITY
+    ("BoundDigest", "bytes"),  // a cpHash or nameHash: a digest of command parameters or Names
+    ("PolicyContext", "locality"), // a TPMA_LOCALITY
     ("PolicyStateError", "current"), // a TPMA_LOCALITY
 ];
 

@@ -234,13 +234,20 @@ fn plain_parameters<'a>(buf: &'a [u8], limits: &OperateLimits) -> Result<&'a [u8
     Ok(response.parameters)
 }
 
-/// Frame a response, check the password acknowledgements and return the parameter area.
+/// Frame a response to a command that needs an authorization (so tagged `TPM_ST_SESSIONS`, Part 3 6.1), check the
+/// password acknowledgements and return the parameter area.
 fn password_parameters<'a>(
     buf: &'a [u8],
     sent: &[PasswordAuthorization<'_>],
     limits: &OperateLimits,
 ) -> Result<&'a [u8], AsymError> {
     let response = success_response(buf, 0, &limits.command.framing)?;
+    if sent.is_empty() {
+        return Err(OperateError::MissingAuthorization.into());
+    }
+    if response.tag != SessionsTag::Sessions {
+        return Err(ResponseError::Framing(FramingError::UnexpectedTag).into());
+    }
     check_password_response(sent, &response.authorizations).map_err(ResponseError::Auth)?;
     Ok(response.parameters)
 }

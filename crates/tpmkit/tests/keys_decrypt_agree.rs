@@ -10,6 +10,7 @@
 use tpmkit::auth::{AuthValue, PasswordAuthorization};
 use tpmkit::commands::{CommandLimits, ResponseError, TpmError};
 use tpmkit::constants::{Alg, EccCurve};
+use tpmkit::framing::FramingError;
 use tpmkit::handles::TransientHandle;
 use tpmkit::marshal::Limit;
 use tpmkit::operate::{EcdhRequest, KeyHandle, OperateError, OperateLimits, RsaDecryptRequest};
@@ -254,6 +255,23 @@ fn the_plaintext_is_held_as_a_secret() {
         assert!(RsaDecryptRequest::parse_response(&buf[..n], &sent, &limits()).is_err());
     }
     assert!(RsaDecryptRequest::parse_response(&ok_response(&[0, 0, 0]), &sent, &limits()).is_err());
+}
+
+/// `RSA_Decrypt` is authorized, so its success response is tagged `TPM_ST_SESSIONS` (Part 3 6.1) and acknowledges a
+/// password that the caller says it sent.
+#[test]
+fn a_success_without_sessions_is_not_a_decryption() {
+    let buf = [0x80, 0x01, 0, 0, 0, 13, 0, 0, 0, 0, 0, 1, b'k'];
+    assert_eq!(
+        RsaDecryptRequest::parse_response(&buf, &[], &limits()).unwrap_err(),
+        OperateError::MissingAuthorization
+    );
+    let auth = password();
+    let sent = [PasswordAuthorization::new(&auth)];
+    assert_eq!(
+        RsaDecryptRequest::parse_response(&buf, &sent, &limits()).unwrap_err(),
+        OperateError::Response(ResponseError::Framing(FramingError::UnexpectedTag))
+    );
 }
 
 #[test]

@@ -7,8 +7,9 @@ specification spine and what was read. This file takes precedence over `D:\code\
 Read `docs/layout.md` before adding modules.
 
 The directory was set up on 2026-12-14 at the owner's request with the full projecthub scaffolding; that overrides the
-workspace rule that plan directories get documents only. **The project is blocked on its primary source:** no TCG
-specification is served by `primarysource` (`docs/sources.md`, "Blocker"). Until it is, there is no behaviour to build.
+workspace rule that plan directories get documents only. The primary source is served: the block of 2026-12-14 (no TCG
+specification in `primarysource`) was lifted on 2026-12-15, and the PDFs under `D:\reference\tcg` can also be read with
+`pdftotext -raw` (`docs/sources.md`, "Blocker").
 
 ## Commands
 

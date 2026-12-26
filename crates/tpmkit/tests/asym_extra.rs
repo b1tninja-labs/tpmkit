@@ -562,9 +562,17 @@ fn zgen_2phase_response_has_two_points_and_the_second_may_be_empty() {
     let mut long = parameters.to_vec();
     long.push(0);
     assert!(ZGen2PhaseRequest::parse_parameters(&long, &limits()).is_err());
-    // one acknowledgement is expected for the one password
-    assert!(
-        ZGen2PhaseRequest::parse_response(&plain_response(&parameters), &sent, &limits()).is_err()
+    // the command is authorized: a success without sessions is refused (Part 3 6.1), whatever `sent` says
+    let plain = plain_response(&parameters);
+    assert_eq!(
+        ZGen2PhaseRequest::parse_response(&plain, &[], &limits()).unwrap_err(),
+        AsymError::Operate(OperateError::MissingAuthorization)
+    );
+    assert_eq!(
+        ZGen2PhaseRequest::parse_response(&plain, &sent, &limits()).unwrap_err(),
+        AsymError::Operate(OperateError::Response(ResponseError::Framing(
+            FramingError::UnexpectedTag
+        )))
     );
     assert_tpm_error(
         ZGen2PhaseRequest::parse_response(&error_response(), &sent, &limits()).unwrap_err(),

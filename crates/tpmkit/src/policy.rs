@@ -11,8 +11,8 @@
 //!   needs is still checked in a trial session.
 //! - Part 3 23.2.3, `PolicyUpdate(commandCode, arg2, arg3)`, equations (10) and (11): two hashes,
 //!   `H(old || commandCode || arg2.name)` then `H(that || arg3.buffer)`; the size fields of `arg2` and `arg3` are not hashed.
-//!   Used here for `TPM2_PolicySecret` (equation (15)) and `TPM2_PolicySigned` (equation (14)) **only as far as the digest**:
-//!   the signature or authorization check, the ticket and the timeout (23.2.2, 23.2.4, 23.2.5) are not built.
+//!   Used here for `TPM2_PolicySecret` (equation (15)) and `TPM2_PolicySigned` (equation (14)) **only as far as the digest**;
+//!   their wire commands, responses and tickets are in [`crate::policy_assert`].
 //! - Part 3 23.6 `TPM2_PolicyOR` (equations (17) and (18), Part 1 19.7.7): the digests of the list concatenated **in list
 //!   order, not sorted**, and the digest reset to a zero digest before the extend, so
 //!   `new = H(0...0 || TPM_CC_PolicyOR || digests)`. A real session first needs the current digest to be on the list
@@ -46,9 +46,11 @@
 //! - `selection` of [`PolicySession::policy_pcr`] is hashed as given. The TPM first clears bits of unimplemented PCR in a real
 //!   session (23.7) and no value is included for them (Part 1 17.5); the caller passes the selection and the values it
 //!   would have after that filter, and the number of values must equal the number of bits set.
-//! - Not modelled: `TPM2_PolicyRestart`, the other context values (`cpHash`, `timeout`, locality, physical presence), and the
-//!   ticket and expiration rules of `TPM2_PolicySecret` and `TPM2_PolicySigned`, where Part 3 23.4 and 23.2.5 disagree
-//!   (`docs/design/tpm-keys.md` section 16).
+//! - Elsewhere: `TPM2_PolicyRestart` and the deferred assertions, with the `cpHash`, `nameHash`, locality and physical
+//!   presence of the session context, are in [`crate::policy_state`]; the assertions resting on another authorization or
+//!   approval are in [`crate::policy_assert`].
+//! - Not modelled: the session's `timeout` and the expiration rules of `TPM2_PolicySecret` and `TPM2_PolicySigned`, where
+//!   Part 3 23.4 and 23.2.5 disagree (`docs/design/tpm-keys.md` section 16).
 //!
 //! The wire builders write no authorization HMAC: a command that needs an authorization (`TPM2_PolicyNV`) takes the finished
 //! [`AuthorizationCommand`] blocks from the caller. Errors carry codes, counts and sizes, never digests of secrets or
