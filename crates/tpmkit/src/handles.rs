@@ -401,6 +401,38 @@ impl PermanentValueHandle {
     }
 }
 
+/// A loaded or persistent object (`TPMI_DH_OBJECT`, Part 2 Table 41).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectHandle {
+    /// A transient object, its handle assigned by the TPM.
+    Transient(TransientHandle),
+    /// A persistent object, its handle chosen by the caller.
+    Persistent(PersistentHandle),
+}
+
+impl ObjectHandle {
+    /// The handle.
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        match self {
+            Self::Transient(h) => h.raw(),
+            Self::Persistent(h) => h.raw(),
+        }
+    }
+}
+
+impl From<TransientHandle> for ObjectHandle {
+    fn from(h: TransientHandle) -> Self {
+        Self::Transient(h)
+    }
+}
+
+impl From<PersistentHandle> for ObjectHandle {
+    fn from(h: PersistentHandle) -> Self {
+        Self::Persistent(h)
+    }
+}
+
 /// Which hierarchy's persistent range a persistent handle lies in (Part 2 7.3 and Table 29).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PersistentRange {

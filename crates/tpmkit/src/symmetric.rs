@@ -77,7 +77,7 @@ use crate::framing::{
 use crate::handles::{HandleKindError, TransientHandle};
 use crate::marshal::{Limit, MarshalError, Reader, Writer};
 use crate::object::Hierarchy;
-use crate::operate::{HashCheckTicket, KeyHandle};
+use crate::operate::{HashCheckTicket, ObjectHandle};
 use crate::pcr::{PcrDigest, PcrError, PcrLimits, PcrTarget, parse_event_response};
 use crate::secret::SecretBytes;
 
@@ -280,7 +280,7 @@ impl SymmetricCommand {
     /// # Errors
     /// [`SymmetricError::Marshal`] for `data` outside `limits.buffer`.
     pub fn hmac(
-        key: KeyHandle,
+        key: ObjectHandle,
         data: &[u8],
         hash_alg: Alg,
         limits: &SymmetricLimits,
@@ -294,7 +294,7 @@ impl SymmetricCommand {
     /// # Errors
     /// [`SymmetricError::Marshal`] for `data` outside `limits.buffer`.
     pub fn mac(
-        key: KeyHandle,
+        key: ObjectHandle,
         data: &[u8],
         in_scheme: Alg,
         limits: &SymmetricLimits,
@@ -304,7 +304,7 @@ impl SymmetricCommand {
 
     fn data_and_alg(
         code: CommandCode,
-        key: KeyHandle,
+        key: ObjectHandle,
         data: &[u8],
         alg: Alg,
         limits: &SymmetricLimits,
@@ -321,7 +321,7 @@ impl SymmetricCommand {
     /// # Errors
     /// [`SymmetricError::Marshal`] for `auth` outside `limits.auth`.
     pub fn hmac_start(
-        key: KeyHandle,
+        key: ObjectHandle,
         auth: &AuthValue,
         hash_alg: Alg,
         limits: &SymmetricLimits,
@@ -335,7 +335,7 @@ impl SymmetricCommand {
     /// # Errors
     /// [`SymmetricError::Marshal`] for `auth` outside `limits.auth`.
     pub fn mac_start(
-        key: KeyHandle,
+        key: ObjectHandle,
         auth: &AuthValue,
         in_scheme: Alg,
         limits: &SymmetricLimits,
@@ -432,7 +432,7 @@ impl SymmetricCommand {
     /// # Errors
     /// [`SymmetricError::Marshal`] for `data` outside `limits.buffer` or `iv` outside `limits.iv`.
     pub fn encrypt_decrypt2(
-        key: KeyHandle,
+        key: ObjectHandle,
         decrypt: bool,
         mode: Alg,
         iv: &[u8],
@@ -458,7 +458,7 @@ impl SymmetricCommand {
     /// # Errors
     /// As [`SymmetricCommand::encrypt_decrypt2`].
     pub fn encrypt_decrypt(
-        key: KeyHandle,
+        key: ObjectHandle,
         decrypt: bool,
         mode: Alg,
         iv: &[u8],

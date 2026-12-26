@@ -46,7 +46,7 @@ impl Limit {
         Self { min: n, max: n }
     }
 
-    const fn contains(self, n: usize) -> bool {
+    pub(crate) const fn contains(self, n: usize) -> bool {
         n >= self.min && n <= self.max
     }
 }

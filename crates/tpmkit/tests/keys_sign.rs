@@ -14,7 +14,7 @@ use tpmkit::framing::FramingLimits;
 use tpmkit::handles::{PersistentHandle, TransientHandle};
 use tpmkit::marshal::Limit;
 use tpmkit::operate::{
-    HashCheckTicket, KeyHandle, OperateError, OperateLimits, SignRequest, SignScheme,
+    HashCheckTicket, ObjectHandle, OperateError, OperateLimits, SignRequest, SignScheme,
     VerifyRequest, hash_digest_size,
 };
 use tpmkit::structs::{
@@ -38,7 +38,7 @@ fn limits() -> OperateLimits {
     }
 }
 
-fn handle() -> KeyHandle {
+fn handle() -> ObjectHandle {
     TransientHandle::new(0x8000_0001).unwrap().into()
 }
 

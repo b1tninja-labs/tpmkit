@@ -40,7 +40,7 @@ use crate::auth::{PasswordAuthorization, check_password_response, has_extra_pass
 use crate::commands::{CommandLimits, ResponseError, success_response};
 use crate::constants::{Alg, CommandCode, PermanentHandle, StructureTag};
 use crate::framing::{AuthorizationCommand, FramingError, SessionsTag, build_command};
-use crate::handles::{PersistentHandle, TransientHandle};
+pub use crate::handles::ObjectHandle;
 use crate::marshal::{Limit, MarshalError, Reader, Writer};
 use crate::secret::SecretBytes;
 use crate::structs::{
@@ -70,38 +70,6 @@ pub struct OperateLimits {
     pub structs: StructLimits,
     /// The size of a `TPM2B_DATA` (the `label` of `TPM2_RSA_Decrypt`).
     pub data: Limit,
-}
-
-/// The `keyHandle` of an operation: a loaded transient object or a persistent one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyHandle {
-    /// A loaded object.
-    Transient(TransientHandle),
-    /// A persistent object.
-    Persistent(PersistentHandle),
-}
-
-impl KeyHandle {
-    /// The value on the wire.
-    #[must_use]
-    pub const fn raw(self) -> u32 {
-        match self {
-            Self::Transient(h) => h.raw(),
-            Self::Persistent(h) => h.raw(),
-        }
-    }
-}
-
-impl From<TransientHandle> for KeyHandle {
-    fn from(h: TransientHandle) -> Self {
-        Self::Transient(h)
-    }
-}
-
-impl From<PersistentHandle> for KeyHandle {
-    fn from(h: PersistentHandle) -> Self {
-        Self::Persistent(h)
-    }
 }
 
 /// Why an operation was refused before sending, or its response could not be used. No variant holds a digest, a
@@ -304,7 +272,7 @@ fn marshal(
 fn build_authorized(
     out: &mut [u8],
     code: CommandCode,
-    key: KeyHandle,
+    key: ObjectHandle,
     authorizations: &[AuthorizationCommand<'_>],
     parameters: &[u8],
     limits: &OperateLimits,
@@ -460,7 +428,7 @@ impl HashCheckTicket<'_> {
 #[derive(Debug, Clone, Copy)]
 pub struct SignRequest<'a> {
     /// `keyHandle`.
-    pub key: KeyHandle,
+    pub key: ObjectHandle,
     /// The public area of that key.
     pub public: &'a Public,
     /// `digest`, made by the caller with the scheme's hash.
@@ -619,7 +587,7 @@ pub struct VerifiedTicket {
 #[derive(Debug, Clone, Copy)]
 pub struct VerifyRequest<'a> {
     /// `keyHandle`.
-    pub key: KeyHandle,
+    pub key: ObjectHandle,
     /// The public area of that key.
     pub public: &'a Public,
     /// `digest` of the signed message.
@@ -733,7 +701,7 @@ impl Plaintext {
 #[derive(Debug, Clone, Copy)]
 pub struct RsaDecryptRequest<'a> {
     /// `keyHandle`.
-    pub key: KeyHandle,
+    pub key: ObjectHandle,
     /// The public area of that key.
     pub public: &'a Public,
     /// `cipherText`, the size of the modulus.
@@ -895,7 +863,7 @@ pub struct SharedPoint {
 #[derive(Debug, Clone, Copy)]
 pub struct EcdhRequest<'a> {
     /// `keyHandle`.
-    pub key: KeyHandle,
+    pub key: ObjectHandle,
     /// The public area of that key.
     pub public: &'a Public,
     /// `inPoint`, the peer's public point. Whether it is on the curve is the TPM's check.

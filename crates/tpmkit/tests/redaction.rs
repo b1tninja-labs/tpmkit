@@ -695,7 +695,7 @@ fn credentials_wrapper_keys_and_duplicates_are_never_shown() {
 #[test]
 fn symmetric_data_sequence_auth_values_and_results_are_never_shown() {
     let limits = tpmkit::symmetric::SymmetricLimits::unbounded();
-    let key = tpmkit::operate::KeyHandle::from(PersistentHandle::new(0x8100_0001).unwrap());
+    let key = tpmkit::operate::ObjectHandle::from(PersistentHandle::new(0x8100_0001).unwrap());
     let auth = canary_auth();
     let start =
         tpmkit::symmetric::SymmetricCommand::hmac_start(key, &auth, Alg::SHA256, &limits).unwrap();
@@ -799,7 +799,8 @@ fn encrypt_messages_base_names_and_shared_points_are_never_shown() {
         structs: StructLimits::unbounded(),
         data: Limit::at_most(66),
     };
-    let key = tpmkit::operate::KeyHandle::Persistent(PersistentHandle::new(0x8100_0001).unwrap());
+    let key =
+        tpmkit::operate::ObjectHandle::Persistent(PersistentHandle::new(0x8100_0001).unwrap());
     let secret = SecretBytes::new(CANARY.to_vec());
 
     let rsa = Public {
@@ -913,6 +914,35 @@ fn policy_tickets_are_never_shown() {
     );
 }
 
+#[test]
+fn key_blobs_and_locators_are_never_shown() {
+    let limits = ObjectLimits::unbounded();
+    // A constructed keyed-hash public area around a canary "private area".
+    let area = [
+        0, 8, 0, 0x0B, 0, 0, 0, 0x52, 0, 0, 0, 0x10, 0, 2, 0xAB, 0xCD,
+    ];
+    let blob = tpmkit::keys::KeyBlob::new(CANARY, &area, &limits).unwrap();
+    debug_is_clean(&blob);
+    let stored = blob.to_bytes();
+    debug_is_clean(&stored);
+    let mut name = vec![0x00, 0x0B];
+    name.extend_from_slice(&[1; 32]);
+    let locator = tpmkit::keys::KeyLocator::Blob {
+        parent: tpmkit::keys::ParentLocator {
+            name: Name::from_bytes(&name).unwrap(),
+            persistent: None,
+        },
+        blob,
+    };
+    debug_is_clean(&locator);
+    debug_is_clean(&locator.to_bytes());
+    let cut = &stored.expose()[..stored.len() - 1];
+    error_is_clean(&tpmkit::keys::KeyBlob::from_bytes(cut, &limits).unwrap_err());
+    let mut small = limits;
+    small.structs.private_area = Limit::at_most(4);
+    error_is_clean(&tpmkit::keys::KeyBlob::from_bytes(stored.expose(), &small).unwrap_err());
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The guard: a textual scan, so that a new secret-holding type with a derived `Debug` is noticed.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1001,6 +1031,7 @@ const SECRET_HOLDERS: &[&str] = &[
     "ExtraAttested",
     "RsaEncryptRequest",
     "CommitRequest",
+    "KeyBlob",
 ];
 
 struct Item {
