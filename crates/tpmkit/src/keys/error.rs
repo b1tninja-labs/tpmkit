@@ -12,6 +12,7 @@
 use core::convert::Infallible;
 use core::fmt;
 
+use super::template::TemplateError;
 use crate::auth::AuthValueError;
 use crate::commands::{CommandError, ResponseError, TpmError};
 use crate::constants::{Alg, EccCurve, ResponseCode};
@@ -118,6 +119,8 @@ pub enum Cause {
     Crypto(CryptoError),
     /// Stored bytes.
     Stored(StoredError),
+    /// A key template, or an authValue for it.
+    Template(TemplateError),
 }
 
 macro_rules! cause_from {
@@ -142,7 +145,8 @@ cause_from!(
     HandleKindError => Handle,
     AuthValueError => Passphrase,
     CryptoError => Crypto,
-    StoredError => Stored
+    StoredError => Stored,
+    TemplateError => Template
 );
 
 impl Cause {
@@ -322,6 +326,7 @@ impl fmt::Display for Cause {
             Self::Passphrase(e) => e.fmt(f),
             Self::Crypto(e) => e.fmt(f),
             Self::Stored(e) => e.fmt(f),
+            Self::Template(e) => e.fmt(f),
         }
     }
 }

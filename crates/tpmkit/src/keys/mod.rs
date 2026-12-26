@@ -5,7 +5,11 @@
 //! and [`crate::operate`]; nothing here sends one.
 
 mod error;
+mod template;
 mod types;
 
 pub use error::{Cause, Error, StoredError, Unsupported};
+pub use template::{
+    KeyTemplate, NoDa, TemplateError, TemplateKey, UserAuth, auth_value_from_passphrase,
+};
 pub use types::{Key, KeyBlob, KeyLocator, KeyPublic, LoadedKey, ParentLocator, PersistentKey};

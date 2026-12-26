@@ -956,6 +956,7 @@ const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("EccPoint", "x, y"), // a public point; a shared-secret point must not be returned in this type
     ("PublicBody", "unique, unique"), // the public area
     ("Public", "auth_policy"),
+    ("KeyTemplate", "auth_policy"), // a policy digest, public in the area
     ("RsaSignature", "sig"),
     ("EccSignature", "r, s"),
     ("Attest", "extra_data"), // the caller's nonce, echoed back
