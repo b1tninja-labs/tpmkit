@@ -4,8 +4,10 @@
 //! it again ([`KeyLocator`]) and how a failure is classified ([`Error`]). The commands are those of [`crate::object`]
 //! and [`crate::operate`]; nothing here sends one.
 
+mod capability;
 mod error;
 mod types;
 
+pub use capability::{Capabilities, CapabilityQuery};
 pub use error::{Cause, Error, StoredError, Unsupported};
 pub use types::{Key, KeyBlob, KeyLocator, KeyPublic, LoadedKey, ParentLocator, PersistentKey};
