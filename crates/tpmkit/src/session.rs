@@ -93,8 +93,8 @@
 //! A bound-entity use keeps `sessionKey` alone, as the TPM decided that at command time. `TPM2_ObjectChangeAuth` (12.8)
 //! keeps the old value. `TPM2_NV_UndefineSpaceSpecial` (31.5) answers under the Empty Buffer for the Index, whose
 //! authorization is a policy session and is not built here. When the command's `hmac` was empty (19.6.15) and the key
-//! is no longer empty, the prose of 19.6.15 says the answer is empty while the reference code computes an HMAC, so
-//! either is accepted and a non-empty one is checked.
+//! is no longer empty, the prose of 19.6.15 says the answer is empty while the reference code computes an HMAC. The
+//! HMAC is required here: an empty answer would leave that success unauthenticated.
 //!
 //! # Failure and the nonce roll
 //!
@@ -1374,8 +1374,8 @@ impl HmacSession {
         if got & !sent != 0 || cleared_only & !attr::CONTINUE_SESSION != 0 {
             return Err(SessionError::ResponseAttributes { sent, got });
         }
-        if pending.hmac_omitted && block.hmac.is_empty() {
-            // 19.6.15: answered in the form of the command
+        if pending.hmac_omitted && pending.key.is_empty() && block.hmac.is_empty() {
+            // 19.6.15: answered in the form of the command. A key that is no longer empty must be proved.
         } else if pending.hmac_omitted && pending.key.is_empty() {
             return Err(SessionError::ResponseHmacUnexpected);
         } else {

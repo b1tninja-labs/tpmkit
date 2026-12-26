@@ -1456,16 +1456,20 @@ fn a_session_bound_to_the_changed_entity_keeps_the_session_key_alone() {
 }
 
 #[test]
-fn an_omitted_hmac_may_be_answered_by_an_hmac_under_the_new_value_or_by_none() {
-    // Part 4 ComputeResponseHMAC computes it (the key is no longer empty); 19.6.15's prose says the answer stays empty
-    for response_key in [Some(&b"new"[..]), None] {
+fn an_omitted_hmac_is_answered_by_an_hmac_once_the_new_value_is_not_empty() {
+    // Part 4 ComputeResponseHMAC computes it (the key is no longer empty); 19.6.15's prose says the answer stays empty.
+    // The empty answer is refused: it would leave the success unauthenticated.
+    for (response_key, want) in [
+        (Some(&b"new"[..]), Ok(())),
+        (None, Err(SessionError::ResponseHmacMismatch)),
+    ] {
         let mut st = start(
             knobs(AuthTrim::Strip, EmptyKeyHmac::Omit),
             Bind::None,
             Salt::None,
             32,
         );
-        exchange_changing_auth(
+        let got = exchange_changing_auth(
             &mut st,
             CommandCode::HIERARCHY_CHANGE_AUTH,
             OWNER,
@@ -1473,8 +1477,8 @@ fn an_omitted_hmac_may_be_answered_by_an_hmac_under_the_new_value_or_by_none() {
             b"",
             AuthTarget::OtherEntity,
             response_key,
-        )
-        .unwrap();
+        );
+        assert_eq!(got, want);
     }
     // a wrong one is still refused
     let mut st = start(
