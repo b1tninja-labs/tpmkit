@@ -12,6 +12,16 @@ Built since, the same day (`src/operation/`): sections 1 to 3, 5 (password only)
 the flow `Authorized` holds its one authorization, and `operate_commands.rs` and `keys::KeyOps` add the sign, decrypt,
 agreement and key-layer commands. The text below is the design as written.
 
+Built after that: the HMAC form and parameter encryption (`src/operation/session.rs`), narrower than sections 4 and 5.
+An operation has at most one session, which it starts and flushes: `Op::in_session(&SessionPlan)` with `Auth::Hmac`,
+in place of `SessionId`, `SessionPlan::Existing` and a `sessions` field, none of which is built. So no session outlives
+its operation, and `HmacSession::retract` of 2.2 was not needed. The session does the decrypting and encrypting too (no
+separate session), for what a command names in `OperationCommand::sensitive_parameters`; the order of 5 is
+`session::authorize_command`'s. One command takes one authorization. Every authorization of an operation with a session
+is `Auth::Hmac`: a password beside it is refused before anything is sent. A success reply that fails its checks is
+`FailureKind::Session`, `attempt` `Unknown`, and the session is flushed even when the command cleared
+`continueSession`, since an unverified reply cannot say the TPM closed it (that flush is then refused and reported).
+
 No new TPM fact is introduced. Where a statement about the TPM is needed it points at a repository file that records the
 reading. "Inference" marks a conclusion of ours that a simulator has to confirm.
 

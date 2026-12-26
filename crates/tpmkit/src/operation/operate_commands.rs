@@ -3,12 +3,12 @@
 
 use core::fmt;
 
-use super::exec::{CommandHandle, OperationCommand};
+use super::exec::{CommandHandle, OperationCommand, SensitiveParameters};
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
 use crate::crypto::Crypto;
 use crate::framing::SuccessResponse;
-use crate::handles::{Handle, ObjectHandle};
+use crate::handles::{Handle, Name, ObjectHandle};
 use crate::keys::Cause;
 use crate::marshal::{MarshalError, Writer};
 use crate::operate::{
@@ -22,13 +22,14 @@ use alloc::vec::Vec;
 /// A request with its marshalled parameters. They hold a digest, a ciphertext and label, or a public point: nothing
 /// secret.
 macro_rules! operate_command {
-    ($(#[$doc:meta])* $name:ident, $request:ident, $code:ident, $reply:ty,
+    ($(#[$doc:meta])* $name:ident, $request:ident, $code:ident, $reply:ty, $secret_in:literal, $secret_out:literal,
      |$this:ident, $parameters:ident| $parse:block) => {
         $(#[$doc])*
         pub struct $name<'a> {
             request: $request<'a>,
             parameters: Vec<u8>,
             limits: OperateLimits,
+            name: Option<Name>,
         }
 
         impl<'a> $name<'a> {
@@ -41,7 +42,15 @@ macro_rules! operate_command {
                     parameters: request.parameters(limits)?,
                     request,
                     limits: *limits,
+                    name: None,
                 })
+            }
+
+            /// Give the key's Name, which an HMAC authorization hashes. A password does not need it.
+            #[must_use]
+            pub fn with_name(mut self, name: Name) -> Self {
+                self.name = Some(name);
+                self
             }
         }
 
@@ -62,7 +71,14 @@ macro_rules! operate_command {
             }
 
             fn handles(&self) -> [Option<CommandHandle<'_>>; MAX_CPHASH_NAMES] {
-                key_handle(self.request.key)
+                key_handle(self.request.key, self.name.as_ref())
+            }
+
+            fn sensitive_parameters(&self) -> SensitiveParameters {
+                SensitiveParameters {
+                    command: $secret_in,
+                    response: $secret_out,
+                }
             }
 
             fn write_parameters(
@@ -93,11 +109,14 @@ macro_rules! operate_command {
     };
 }
 
-fn key_handle<'a>(key: ObjectHandle) -> [Option<CommandHandle<'a>>; MAX_CPHASH_NAMES] {
+fn key_handle(
+    key: ObjectHandle,
+    name: Option<&Name>,
+) -> [Option<CommandHandle<'_>>; MAX_CPHASH_NAMES] {
     let mut handles = [None; MAX_CPHASH_NAMES];
     handles[0] = Some(CommandHandle {
         handle: Handle(key.raw()),
-        name: None,
+        name,
         needs_auth: true,
     });
     handles
@@ -109,6 +128,8 @@ operate_command!(
     SignRequest,
     SIGN,
     Signature,
+    true,
+    false,
     |this, parameters| { this.request.parse_parameters(parameters, &this.limits) }
 );
 
@@ -118,6 +139,8 @@ operate_command!(
     RsaDecryptRequest,
     RSA_DECRYPT,
     Plaintext,
+    false,
+    true,
     |this, parameters| { RsaDecryptRequest::parse_parameters(parameters, &this.limits) }
 );
 
@@ -127,5 +150,7 @@ operate_command!(
     EcdhRequest,
     ECDH_Z_GEN,
     SharedPoint,
+    false,
+    true,
     |this, parameters| { EcdhRequest::parse_parameters(parameters, &this.limits) }
 );

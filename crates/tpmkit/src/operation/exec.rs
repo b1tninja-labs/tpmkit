@@ -3,24 +3,27 @@
 use alloc::vec::Vec;
 
 use super::FailureKind;
+use super::session::{Active, Request};
 use crate::auth::{AuthValue, PasswordAuthorization};
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
 use crate::crypto::Crypto;
 use crate::framing::{AuthorizationCommand, SessionsTag, SuccessResponse, build_command};
-use crate::handles::{Handle, Name};
+use crate::handles::{Handle, Name, PermanentValueHandle};
 use crate::keys::Cause;
 use crate::marshal::MarshalError;
 use crate::object::ObjectError;
+use crate::secret::SecretBytes;
 use crate::secret::wipe;
-use crate::session::MAX_CPHASH_NAMES;
+use crate::session::{AuthTarget, CommandParts, MAX_CPHASH_NAMES, SessionError};
 
 /// One handle of a command.
 #[derive(Debug, Clone, Copy)]
 pub struct CommandHandle<'a> {
     /// The handle.
     pub handle: Handle,
-    /// Its Name, when the command knows it. A password needs none; an HMAC authorization, not built yet, will.
+    /// Its Name, when the command knows it. A password needs none. An HMAC authorization needs the Name of every
+    /// handle: a permanent handle's is its value, and that of the key a [`super::WithLoadedKey`] loaded is filled in.
     pub name: Option<&'a Name>,
     /// Whether the command's table marks it as authorized.
     pub needs_auth: bool,
@@ -58,6 +61,23 @@ pub trait OperationCommand {
         crypto: &dyn Crypto,
         limits: &CommandLimits,
     ) -> Result<Self::Reply, Cause>;
+    /// What a session with [`super::Protection::Parameters`] encrypts. A command that does not say marks nothing and
+    /// goes in the clear.
+    fn sensitive_parameters(&self) -> SensitiveParameters {
+        SensitiveParameters {
+            command: false,
+            response: false,
+        }
+    }
+}
+
+/// Which first parameters of a command and of its reply are worth encrypting. Each must be a sized buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SensitiveParameters {
+    /// The first command parameter.
+    pub command: bool,
+    /// The first response parameter.
+    pub response: bool,
 }
 
 /// The authorization of one handle that needs it, given in handle order. A password travels in the clear, so it is
@@ -67,14 +87,13 @@ pub trait OperationCommand {
 pub enum Auth<'a> {
     /// The authValue itself, as `TPM_RS_PW`.
     Password(&'a AuthValue),
-}
-
-impl<'a> Auth<'a> {
-    fn block(self) -> AuthorizationCommand<'a> {
-        match self {
-            Self::Password(value) => PasswordAuthorization::new(value).block(),
-        }
-    }
+    /// An HMAC by the operation's session ([`super::Op::in_session`]). The authValue is not sent.
+    Hmac {
+        /// The authValue of the entity.
+        auth_value: &'a AuthValue,
+        /// Whether that entity is the one the session is bound to.
+        target: AuthTarget,
+    },
 }
 
 /// What the ledger and the reply checks need to know about a command that was made.
@@ -84,15 +103,59 @@ pub struct Sent {
     pub(super) len: usize,
     pub(super) auths: usize,
     pub(super) response_handles: usize,
+    /// Authorized by the session, so the reply carries an HMAC.
+    pub(super) hmac: bool,
 }
 
-/// Make `command` with `auths` in `out`.
+/// What making a command takes besides the command and its authorizations.
+pub struct Context<'c> {
+    pub(super) limits: &'c CommandLimits,
+    pub(super) crypto: &'c mut dyn Crypto,
+    pub(super) session: Option<&'c mut Active>,
+}
+
+/// The Names of the handles of a command, for `cpHash`.
+fn names(
+    handles: &[Option<CommandHandle<'_>>],
+    loaded: Option<(Handle, &Name)>,
+) -> Result<Vec<Name>, SessionError> {
+    handles
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, h)| {
+            h.name
+                .copied()
+                .or_else(|| {
+                    loaded
+                        .filter(|(handle, _)| *handle == h.handle)
+                        .map(|(_, name)| *name)
+                })
+                .or_else(|| {
+                    PermanentValueHandle::new(h.handle.raw())
+                        .ok()
+                        .map(Name::from_handle)
+                })
+                .ok_or(SessionError::MissingName { index })
+        })
+        .collect()
+}
+
+fn session_failure(e: SessionError) -> FailureKind {
+    FailureKind::Command(e.into())
+}
+
+/// Make `command` with `auths` in `out`. `last` says that no later command of the operation uses the session, and
+/// `loaded` is a key whose Name the operation knows.
 pub(super) fn exec<C: OperationCommand>(
     command: &C,
     auths: &[Auth<'_>],
-    limits: &CommandLimits,
+    last: bool,
+    loaded: Option<(Handle, &Name)>,
+    context: &mut Context<'_>,
     out: &mut [u8],
 ) -> Result<Sent, FailureKind> {
+    let limits = context.limits;
     let handles = command.handles();
     let required = handles.iter().flatten().filter(|h| h.needs_auth).count();
     let given = auths.len();
@@ -105,41 +168,80 @@ pub(super) fn exec<C: OperationCommand>(
         return Err(FailureKind::Command(e.into()));
     }
     let raw: Vec<u32> = handles.iter().flatten().map(|h| h.handle.raw()).collect();
-    let blocks: Vec<AuthorizationCommand<'_>> = auths.iter().map(|a| a.block()).collect();
-    let tag = if blocks.is_empty() {
+    // The parameters may hold a secret, so the scratch buffer is wiped on every path (`SecretBytes` on drop).
+    let mut scratch = alloc::vec![0u8; out.len()];
+    let written = command.write_parameters(&mut scratch, limits);
+    let parameters = written.and_then(|n| {
+        scratch
+            .get(..n)
+            .map(|p| SecretBytes::new(p.to_vec()))
+            .ok_or(MarshalError::OutputFull {
+                needed: n,
+                available: out.len(),
+            })
+    });
+    wipe(&mut scratch);
+    let parameters = parameters.map_err(FailureKind::Marshal)?;
+
+    let tag = if auths.is_empty() {
         SessionsTag::NoSessions
     } else {
         SessionsTag::Sessions
     };
-    // The parameters may hold a secret, so the scratch buffer is wiped on every path.
-    let mut parameters = alloc::vec![0u8; out.len()];
-    let built = command
-        .write_parameters(&mut parameters, limits)
-        .map_err(FailureKind::Marshal)
-        .and_then(|n| {
-            let parameters =
-                parameters
-                    .get(..n)
-                    .ok_or(FailureKind::Marshal(MarshalError::OutputFull {
-                        needed: n,
-                        available: out.len(),
-                    }))?;
-            build_command(
-                out,
-                tag,
-                command.code(),
-                &raw,
-                &blocks,
-                parameters,
-                &limits.framing,
-            )
-            .map_err(FailureKind::Build)
-        });
-    wipe(&mut parameters);
+    let hmac = auths.iter().any(|a| matches!(a, Auth::Hmac { .. }));
+    let mut frame = |blocks: &[AuthorizationCommand<'_>], parameters: &[u8]| {
+        build_command(
+            out,
+            tag,
+            command.code(),
+            &raw,
+            blocks,
+            parameters,
+            &limits.framing,
+        )
+        .map_err(FailureKind::Build)
+    };
+    let len = if hmac {
+        // One session, so one authorization a command.
+        let &[Auth::Hmac { auth_value, target }] = auths else {
+            return Err(session_failure(SessionError::SessionCount { count: given }));
+        };
+        let Some(active) = context.session.as_deref_mut() else {
+            return Err(session_failure(SessionError::AuthorizationForm));
+        };
+        let names = names(&handles, loaded).map_err(session_failure)?;
+        let marked = command.sensitive_parameters();
+        let parts = CommandParts {
+            code: command.code(),
+            names: &names,
+            parameters: parameters.expose(),
+        };
+        let request = Request {
+            auth_value,
+            target,
+            last,
+            decrypt: marked.command,
+            encrypt: marked.response,
+        };
+        let (wire, block) = active
+            .authorize(context.crypto, &parts, &request)
+            .map_err(session_failure)?;
+        frame(&[block.block()], wire.expose())?
+    } else {
+        let blocks: Vec<AuthorizationCommand<'_>> = auths
+            .iter()
+            .filter_map(|a| match a {
+                Auth::Password(value) => Some(PasswordAuthorization::new(value).block()),
+                Auth::Hmac { .. } => None,
+            })
+            .collect();
+        frame(&blocks, parameters.expose())?
+    };
     Ok(Sent {
         code: command.code(),
-        len: built?,
+        len,
         auths: required,
         response_handles: command.response_handles(),
+        hmac,
     })
 }

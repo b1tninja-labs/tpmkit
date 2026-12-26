@@ -1,22 +1,32 @@
-//! ROADMAP rows "Authorization input". The password form is tested here; HMAC and policy sessions are not offered by
-//! the key operations, so the open row keeps an ignored test.
+//! ROADMAP rows "Authorization input". The password form is tested here and the HMAC form in one test (the rest in
+//! `tests/keys_hmac.rs`); policy sessions are not offered by the key operations.
 //!
-//! **Every reply is constructed** and the peer is a scripted transport: no TPM and no simulator.
+//! **Every reply is constructed** and the peer is a scripted transport or the model of `tests/tpm_model`: no TPM and no
+//! simulator.
 
 #![allow(clippy::result_large_err)]
 
 mod key_fixtures;
 mod object_vectors;
 mod support;
+mod tpm_model;
 
 use key_fixtures::*;
 use object_vectors::sized;
 use tpmkit::auth::AuthValue;
-use tpmkit::constants::{Alg, ResponseCode};
+use tpmkit::commands::CommandLimits;
+use tpmkit::constants::{Alg, ResponseCode, SessionType};
+use tpmkit::crypto::CFB_SEGMENT_FULL_BLOCK;
 use tpmkit::keys::{Cause, Error, TemplateError, auth_value_from_passphrase};
 use tpmkit::object::{Hierarchy, Provision};
 use tpmkit::operate::SignScheme;
-use tpmkit::operation::{AttemptStatus, Auth};
+use tpmkit::operation::{
+    AfterLost, AttemptStatus, Auth, Buffers, Env, OperationKnobs, Protection, SessionPlan, run,
+};
+use tpmkit::session::{
+    AuthTarget, AuthTrim, Bind, EmptyKeyHmac, ParameterKnobs, Salt, SessionKnobs, SessionSymmetric,
+    StartParameters, XorHash,
+};
 
 const HIERARCHY_MARKER: &[u8] = b"hierarchy-marker-Qx7!";
 const NEW_MARKER: &[u8] = b"new-marker-Zp4?";
@@ -153,8 +163,65 @@ fn provisioning_takes_the_hierarchy_the_caller_names() {
     assert_eq!(parts(&t.sent()[0], 2).0, password_block(HIERARCHY_MARKER));
 }
 
+/// The HMAC form sends neither the authValue that authorizes nor, with parameter encryption, the new one; the model
+/// of `tests/tpm_model` accepts the HMAC and reads the new value. `tests/keys_hmac.rs` has the rest. Policy sessions
+/// are not offered.
 #[test]
-#[ignore = "row \"Authorization input\": HMAC and policy variants are not offered by the key operations"]
-fn hmac_and_policy_variants_not_built() {
-    panic!("row not built: Authorization input, HMAC and policy variants");
+fn an_hmac_authorization_sends_neither_auth_value() {
+    let parent = loaded(PARENT, &storage());
+    let mut model = tpm_model::Model::new(b"");
+    model.insert(PARENT, name_of(&area(&storage())), HIERARCHY_MARKER);
+    let pa = AuthValue::from_raw(HIERARCHY_MARKER);
+    let new = AuthValue::from_raw(NEW_MARKER);
+    let plan = SessionPlan {
+        start: StartParameters {
+            session_type: SessionType::HMAC,
+            auth_hash: Alg::SHA256,
+            bind: Bind::None,
+            salt: Salt::None,
+        },
+        nonce_len: 32,
+        protection: Protection::Parameters {
+            symmetric: SessionSymmetric::Xor { hash: Alg::SHA256 },
+            knobs: ParameterKnobs {
+                session_value_auth: AuthTrim::Strip,
+                xor_hash: XorHash::SessionHash,
+                cfb_segment_bits: CFB_SEGMENT_FULL_BLOCK,
+            },
+        },
+    };
+    let auth = Auth::Hmac {
+        auth_value: &pa,
+        target: AuthTarget::OtherEntity,
+    };
+    let op = key_ops()
+        .create_key(&support::TestCrypto::new(), &parent, &signing(), &new, auth)
+        .unwrap()
+        .in_session(&plan);
+    let bounds = CommandLimits::unbounded();
+    let mut crypto = support::TestCrypto::new();
+    let mut env = Env {
+        crypto: &mut crypto,
+        limits: &bounds,
+        knobs: OperationKnobs {
+            session: SessionKnobs {
+                kdf_bind_auth: AuthTrim::Strip,
+                empty_key_hmac: EmptyKeyHmac::Compute,
+            },
+            after_lost_exchange: AfterLost::FlushKnown,
+        },
+    };
+    let (mut command, mut reply) = ([0; 1024], [0; 1024]);
+    let buffers = Buffers {
+        command: &mut command,
+        response: &mut reply,
+    };
+    let mut op = op;
+    run(&mut model, &mut op, &mut env, buffers).unwrap();
+    assert_eq!(model.created_auths, [NEW_MARKER]);
+    for sent in &model.sent {
+        for marker in [HIERARCHY_MARKER, NEW_MARKER] {
+            assert!(!sent.windows(marker.len()).any(|w| w == marker));
+        }
+    }
 }

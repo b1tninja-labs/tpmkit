@@ -1081,6 +1081,8 @@ const SECRET_HOLDERS: &[&str] = &[
     "KeyBlob",
     "ProtectedCommand",
     "Auth",
+    "OwnedStart", // private, derives no Debug; an operation holding one is rendered below
+    "Request",    // private, derives no Debug; borrows the authValue for one command
 ];
 
 struct Item {
@@ -1262,4 +1264,42 @@ fn the_guard_catches_what_it_claims() {
 fn the_authorization_an_operation_is_given_is_never_shown() {
     let auth = canary_auth();
     debug_is_clean(&tpmkit::operation::Auth::Password(&auth));
+}
+
+#[test]
+fn the_session_of_an_operation_is_never_shown() {
+    let auth = canary_auth();
+    let plan = tpmkit::operation::SessionPlan {
+        start: StartParameters {
+            session_type: SessionType::HMAC,
+            auth_hash: Alg::SHA256,
+            bind: Bind::Entity {
+                handle: Handle(0x8000_0001),
+                name: Name::from_handle(PcrHandle::from_index(0).unwrap()),
+                auth_value: &auth,
+            },
+            salt: Salt::Supplied {
+                key: Handle(0x8100_0001),
+                salt: CANARY,
+                encrypted: &[1],
+            },
+        },
+        nonce_len: 16,
+        protection: tpmkit::operation::Protection::AuthorizationOnly,
+    };
+    debug_is_clean(&plan);
+    let limits = tpmkit::object::ObjectLimits::unbounded();
+    let op = tpmkit::operation::Op::new(tpmkit::operation::Single {
+        command: tpmkit::operation::ReadPublic::new(
+            PersistentHandle::new(0x8100_0001).unwrap().into(),
+            &limits,
+        ),
+        auths: &[],
+    })
+    .in_session(&plan);
+    debug_is_clean(&op);
+    debug_is_clean(&tpmkit::operation::Auth::Hmac {
+        auth_value: &auth,
+        target: AuthTarget::OtherEntity,
+    });
 }

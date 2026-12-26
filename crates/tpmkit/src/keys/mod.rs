@@ -2,7 +2,8 @@
 //!
 //! What a key is ([`LoadedKey`], [`PersistentKey`], [`KeyBlob`]), how a caller finds it again ([`KeyLocator`]), how a
 //! failure is classified ([`Error`]) and what can be done with a key ([`KeyOps`]). The commands are those of
-//! [`crate::object`] and [`crate::operate`], run as the operations of [`crate::operation`]; password authorization only.
+//! [`crate::object`] and [`crate::operate`], run as the operations of [`crate::operation`]; password or HMAC
+//! authorization, no policy sessions.
 
 mod capability;
 mod error;

@@ -4,12 +4,12 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::exec::{CommandHandle, OperationCommand};
+use super::exec::{CommandHandle, OperationCommand, SensitiveParameters};
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
 use crate::crypto::Crypto;
 use crate::framing::SuccessResponse;
-use crate::handles::{Handle, Name, PersistentHandle, TransientHandle};
+use crate::handles::{Handle, Name, PermanentValueHandle, PersistentHandle, TransientHandle};
 use crate::keys::{Cause, KeyBlob};
 use crate::marshal::{MarshalError, Writer};
 use crate::object::{
@@ -114,21 +114,33 @@ impl fmt::Debug for ReadPublicArea {
 }
 
 /// The handle area of `command`, whose first `authorized` handles need authorization.
-fn handle_area(
-    command: &ObjectCommand,
+/// `name` is that of the command's object handle: the one that is not a hierarchy.
+fn handle_area<'a>(
+    command: &'a ObjectCommand,
     authorized: usize,
-) -> [Option<CommandHandle<'_>>; MAX_CPHASH_NAMES] {
+    name: Option<&'a Name>,
+) -> [Option<CommandHandle<'a>>; MAX_CPHASH_NAMES] {
     core::array::from_fn(|i| {
         command.handles().get(i).map(|&raw| CommandHandle {
             handle: Handle(raw),
-            name: None,
+            name: name.filter(|_| PermanentValueHandle::new(raw).is_err()),
             needs_auth: i < authorized,
         })
     })
 }
 
 macro_rules! object_command {
-    ($name:ident, $reply:ty, $authorized:literal, |$response:ident, $limits:ident| $parse:block) => {
+    ($name:ident, $reply:ty, $authorized:literal, $secret:literal, |$response:ident, $limits:ident| $parse:block) => {
+        impl $name {
+            /// Give the Name of the command's object handle, which an HMAC authorization hashes. A password does not
+            /// need it.
+            #[must_use]
+            pub fn with_name(mut self, name: Name) -> Self {
+                self.name = Some(name);
+                self
+            }
+        }
+
         impl OperationCommand for $name {
             type Reply = $reply;
 
@@ -137,7 +149,14 @@ macro_rules! object_command {
             }
 
             fn handles(&self) -> [Option<CommandHandle<'_>>; MAX_CPHASH_NAMES] {
-                handle_area(&self.command, $authorized)
+                handle_area(&self.command, $authorized, self.name.as_ref())
+            }
+
+            fn sensitive_parameters(&self) -> SensitiveParameters {
+                SensitiveParameters {
+                    command: $secret,
+                    response: false,
+                }
             }
 
             fn write_parameters(
@@ -173,6 +192,7 @@ macro_rules! object_command {
 pub struct LoadKey {
     command: ObjectCommand,
     limits: ObjectLimits,
+    name: Option<Name>,
 }
 
 impl LoadKey {
@@ -188,11 +208,12 @@ impl LoadKey {
         Ok(Self {
             command: ObjectCommand::load(parent, blob.private(), blob.public_area(), limits)?,
             limits: *limits,
+            name: None,
         })
     }
 }
 
-object_command!(LoadKey, LoadResponse, 1, |response, _limits| {
+object_command!(LoadKey, LoadResponse, 1, false, |response, _limits| {
     Ok(parse_load_response(response)?)
 });
 
@@ -201,6 +222,7 @@ object_command!(LoadKey, LoadResponse, 1, |response, _limits| {
 pub struct CreateKey {
     command: ObjectCommand,
     limits: ObjectLimits,
+    name: Option<Name>,
 }
 
 impl CreateKey {
@@ -216,11 +238,12 @@ impl CreateKey {
         Ok(Self {
             command: ObjectCommand::create(parent, creation, limits)?,
             limits: *limits,
+            name: None,
         })
     }
 }
 
-object_command!(CreateKey, CreatedKey, 1, |response, limits| {
+object_command!(CreateKey, CreatedKey, 1, true, |response, limits| {
     let reply = parse_create_response(response, limits)?;
     Ok(CreatedKey {
         blob: KeyBlob::from_create(&reply),
@@ -234,6 +257,7 @@ object_command!(CreateKey, CreatedKey, 1, |response, limits| {
 pub struct CreatePrimary {
     command: ObjectCommand,
     limits: ObjectLimits,
+    name: Option<Name>,
 }
 
 impl CreatePrimary {
@@ -249,26 +273,34 @@ impl CreatePrimary {
         Ok(Self {
             command: ObjectCommand::create_primary(hierarchy, creation, limits)?,
             limits: *limits,
+            name: None,
         })
     }
 }
 
-object_command!(CreatePrimary, CreatedPrimary, 1, |response, limits| {
-    let reply = parse_create_primary_response(response, limits)?;
-    Ok(CreatedPrimary {
-        handle: reply.handle,
-        public_area: reply.public_area.to_vec(),
-        public: reply.public,
-        name: reply.name,
-        creation: (&reply.creation).into(),
-    })
-});
+object_command!(
+    CreatePrimary,
+    CreatedPrimary,
+    1,
+    true,
+    |response, limits| {
+        let reply = parse_create_primary_response(response, limits)?;
+        Ok(CreatedPrimary {
+            handle: reply.handle,
+            public_area: reply.public_area.to_vec(),
+            public: reply.public,
+            name: reply.name,
+            creation: (&reply.creation).into(),
+        })
+    }
+);
 
 /// `TPM2_ReadPublic`: no authorization.
 #[derive(Debug)]
 pub struct ReadPublic {
     command: ObjectCommand,
     limits: ObjectLimits,
+    name: Option<Name>,
 }
 
 impl ReadPublic {
@@ -278,11 +310,12 @@ impl ReadPublic {
         Self {
             command: ObjectCommand::read_public(object),
             limits: *limits,
+            name: None,
         }
     }
 }
 
-object_command!(ReadPublic, ReadPublicArea, 0, |response, limits| {
+object_command!(ReadPublic, ReadPublicArea, 0, false, |response, limits| {
     let reply = parse_read_public_response(response, limits)?;
     Ok(ReadPublicArea {
         public_area: reply.public_area.to_vec(),
@@ -297,6 +330,7 @@ object_command!(ReadPublic, ReadPublicArea, 0, |response, limits| {
 pub struct EvictObject {
     command: ObjectCommand,
     limits: ObjectLimits,
+    name: Option<Name>,
 }
 
 impl EvictObject {
@@ -311,6 +345,7 @@ impl EvictObject {
         Self {
             command: ObjectCommand::persist(auth, object, persistent),
             limits: *limits,
+            name: None,
         }
     }
 
@@ -320,11 +355,12 @@ impl EvictObject {
         Self {
             command: ObjectCommand::evict(auth, persistent),
             limits: *limits,
+            name: None,
         }
     }
 }
 
-object_command!(EvictObject, (), 1, |response, _limits| {
+object_command!(EvictObject, (), 1, false, |response, _limits| {
     Ok(parse_empty(response)?)
 });
 
@@ -334,6 +370,7 @@ object_command!(EvictObject, (), 1, |response, _limits| {
 pub struct FlushObject {
     command: ObjectCommand,
     limits: ObjectLimits,
+    name: Option<Name>,
 }
 
 impl FlushObject {
@@ -343,10 +380,11 @@ impl FlushObject {
         Self {
             command: ObjectCommand::flush(target),
             limits: *limits,
+            name: None,
         }
     }
 }
 
-object_command!(FlushObject, (), 0, |response, _limits| {
+object_command!(FlushObject, (), 0, false, |response, _limits| {
     Ok(parse_empty(response)?)
 });

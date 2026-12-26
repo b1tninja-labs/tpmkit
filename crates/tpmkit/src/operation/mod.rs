@@ -9,13 +9,18 @@
 //! 3. There is no I/O, no executor and no flush on `Drop`: a caller that drops an operation before [`Next::Done`]
 //!    finds what is left in the TPM in [`Operation::live`].
 //!
-//! This part of the design is built: password authorization only, in [`Single`], [`Authorized`] and
-//! [`WithLoadedKey`], with the commands of [`crate::object`] and, for signing, decryption and key agreement, of
-//! [`crate::operate`]. HMAC and policy sessions, and parameter encryption, are not. The operations of the key layer
-//! are made by [`crate::keys::KeyOps`].
+//! This part of the design is built: password authorization and one HMAC session ([`Op::in_session`], with parameter
+//! encryption), in [`Single`], [`Authorized`] and [`WithLoadedKey`], with the commands of [`crate::object`] and, for
+//! signing, decryption and key agreement, of [`crate::operate`]. Policy sessions, a session of the caller's carried
+//! across operations, a separate encryption session and two authorizations in one command are not. The operations of
+//! the key layer are made by [`crate::keys::KeyOps`].
 //!
-//! The command and response buffers are secret-bearing: a password command holds the authValue. [`run`] wipes both
-//! after every exchange; a caller with its own loop has to do that itself.
+//! With a session the order is: `TPM2_StartAuthSession`, the flow's commands, and the flushes. The session is closed
+//! by its last command when that succeeds (`continueSession` CLEAR) and flushed otherwise. What an unsalted, unbound
+//! session does not protect is said at [`SessionPlan`].
+//!
+//! The command and response buffers are secret-bearing: a password command holds the authValue, and a reply the
+//! plaintext of a decryption. [`run`] wipes both after every exchange; a caller with its own loop has to do that itself.
 //!
 //! # What the attempt report does and does not say
 //!
@@ -29,13 +34,14 @@ mod flows;
 mod object_commands;
 mod op;
 mod operate_commands;
+mod session;
 
 use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::fmt;
 
 pub use drive::{Buffers, RunError, run};
-pub use exec::{Auth, CommandHandle, OperationCommand};
+pub use exec::{Auth, CommandHandle, OperationCommand, SensitiveParameters};
 pub use flows::{Authorized, KeepLoaded, LoadedObject, Single, WithLoadedKey};
 pub use object_commands::{
     CreateKey, CreatePrimary, CreatedKey, CreatedPrimary, CreationRecord, EvictObject, FlushObject,
@@ -43,6 +49,7 @@ pub use object_commands::{
 };
 pub use op::Op;
 pub use operate_commands::{DecryptRsa, SharePoint, SignDigest};
+pub use session::{Protection, SessionPlan};
 
 use crate::commands::{CommandLimits, ResponseError, TpmError};
 use crate::constants::CommandCode;
@@ -51,11 +58,11 @@ use crate::framing::FramingError;
 use crate::handles::Handle;
 use crate::keys::{Cause, Error, StoredError};
 use crate::marshal::MarshalError;
-use crate::session::SessionKnobs;
+use crate::session::{SessionError, SessionKnobs};
 
 /// Everything an operation borrows from the caller for one step. There is no `Default`.
 pub struct Env<'e> {
-    /// The caller's cryptography. The password forms built here do not call it.
+    /// The caller's cryptography. The password forms built here do not call it, except for a Name check.
     pub crypto: &'e mut dyn Crypto,
     /// Framing bounds for commands and replies.
     pub limits: &'e CommandLimits,
@@ -75,7 +82,7 @@ impl fmt::Debug for Env<'_> {
 /// The open choices an operation needs. There is no `Default`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperationKnobs {
-    /// Session choices. The password forms built here do not read them.
+    /// Session choices, read when an operation has a session.
     pub session: SessionKnobs,
     /// Open decision O1 of the design.
     pub after_lost_exchange: AfterLost,
@@ -220,6 +227,7 @@ impl Failure {
             FailureKind::Command(c) | FailureKind::Reply(c @ Cause::Stored(_)) => Error::Local(c),
             FailureKind::Response(e) => Error::reply(e),
             FailureKind::Reply(c) => Error::reply(c),
+            FailureKind::Session(e) => Error::reply(e),
             FailureKind::NameMismatch => Error::local(StoredError::KeyMismatch),
             FailureKind::TransportLost | FailureKind::Cancelled | FailureKind::Misuse => {
                 return None;
@@ -242,6 +250,9 @@ pub enum FailureKind {
     /// The TPM answered with an error code, or with something that does not frame or does not acknowledge the
     /// authorization.
     Response(ResponseError),
+    /// A success reply did not pass the session's checks: a wrong or missing HMAC, nonce or attribute, or a reply to
+    /// `TPM2_StartAuthSession` that does not parse. Nothing of it was used.
+    Session(SessionError),
     /// The parameters of a success reply did not parse.
     Reply(Cause),
     /// The loaded object does not have the expected Name. It was not used.

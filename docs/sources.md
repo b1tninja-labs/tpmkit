@@ -332,3 +332,19 @@ code, for `keys/capability.rs`.
 - Part 4 `AlgorithmCapGetImplemented` and its table `s_algorithms`, `CryptCapGetECCCurve`: entries are returned in
   ascending order from the property; the table has no entry for `TPM_ALG_NULL`, so the check does not require one.
   That is the reference code, not a statement about any TPM.
+
+## Unsalted sessions and what parameter encryption is worth (read 2026-12-25, Rev 01.59)
+
+For `crates/tpmkit/src/operation/session.rs`, from `tcg_read` and the text extraction of the pinned Part 1
+(`tpm2-r159-part1`).
+
+- Part 1 19.6.9, equation (19): `tpmKey` and `bind` both `TPM_RH_NULL` give an empty `sessionKey`; the HMAC key is the
+  authValue, and encryption through the session is no better than the entropy of that authValue.
+- Part 1 19.6.11 (equations (23), (24)): a salted session. 19.6.14: a low-entropy authValue in an unsalted session can
+  be searched off line by whoever saw a command and its successful response; also for a bound session without salt;
+  salting, or a high-entropy bind authValue, raises the cost. 19.6.15: no HMAC under an empty key.
+- Part 1 19.6.3.4: the extra `nonceTPM` of separate encryption sessions (none is used by the operations).
+- Part 1 21.1: only the data of a sized first parameter is encrypted, never its size; `sessionValue` is `sessionKey ||
+  authValue` for a session that also authorizes; encryption before `cpHash` and `rpHash`; the methods are malleable and
+  the HMAC is what catches a change.
+

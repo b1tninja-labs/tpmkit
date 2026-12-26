@@ -278,6 +278,14 @@ pub enum SessionError {
         /// How many the response has.
         count: usize,
     },
+    /// An operation was given an HMAC authorization without a session, a password beside its session, or a session
+    /// with no command to authorize.
+    AuthorizationForm,
+    /// `cpHash` needs the Name of every handle and the command does not carry this one (position in the handle area).
+    MissingName {
+        /// The handle's position, from zero.
+        index: usize,
+    },
 }
 
 impl From<CryptoError> for SessionError {
@@ -361,6 +369,10 @@ impl fmt::Display for SessionError {
                 f,
                 "a parameter area of {len} octets does not start with a sized buffer"
             ),
+            Self::AuthorizationForm => {
+                f.write_str("these authorizations do not fit the operation's session")
+            }
+            Self::MissingName { index } => write!(f, "no Name is known for handle {index}"),
             Self::ProtectedExchange => {
                 f.write_str("the exchange is finished through its ExpectedResponse")
             }

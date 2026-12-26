@@ -1,4 +1,4 @@
-//! The key operations (`docs/design/tpm-keys.md` 4) as operation values, with password authorization.
+//! The key operations (`docs/design/tpm-keys.md` 4) as operation values, with password or HMAC authorization.
 //!
 //! [`KeyOps`] makes each one; [`crate::operation::run`] drives it, or the caller's own loop. A key that comes out of an
 //! operation has had its Name checked against its public area, and an operation whose check fails flushes what it
@@ -9,7 +9,10 @@
 //! when they fail. [`KeyOps::with_blob`] loads, uses and flushes in one operation, whatever happens.
 //!
 //! A password travels in the clear. No operation here sends one that the caller did not name as
-//! [`Auth::Password`], and the value of a new key's authValue goes out unencrypted too.
+//! [`Auth::Password`]. With [`Auth::Hmac`] and [`Op::in_session`] the authValue that authorizes is not sent, and with
+//! [`crate::operation::Protection::Parameters`] a new key's authValue (`create_primary`, `create_key`), the digest of
+//! `sign`, the plaintext of `rsa_decrypt` and the point of `ecdh` are encrypted. Otherwise a new key's authValue goes
+//! out in the clear. How much the encryption is worth depends on the session: see [`crate::operation::SessionPlan`].
 
 use core::fmt;
 
@@ -33,7 +36,7 @@ use crate::operate::{
 use crate::operation::{
     Auth, Authorized, CommandHandle, CreateKey, CreatePrimary, CreationRecord, DecryptRsa,
     EvictObject, FlushObject, KeepLoaded, LoadKey, LoadedObject, Op, OperationCommand, ReadPublic,
-    SharePoint, SignDigest, Single, WithLoadedKey,
+    SensitiveParameters, SharePoint, SignDigest, Single, WithLoadedKey,
 };
 use crate::session::MAX_CPHASH_NAMES;
 use crate::structs::{EccPoint, ObjectAttributes, Public, RsaScheme};
@@ -70,6 +73,10 @@ macro_rules! delegate {
 
         fn response_handles(&self) -> usize {
             self.inner.response_handles()
+        }
+
+        fn sensitive_parameters(&self) -> SensitiveParameters {
+            self.inner.sensitive_parameters()
         }
     };
 }
@@ -316,7 +323,8 @@ impl KeyOps {
         };
         Ok(Op::new(Authorized {
             command: CreateKey::new(parent.object_handle(), &creation, &self.object)
-                .map_err(Error::local)?,
+                .map_err(Error::local)?
+                .with_name(*parent.name()),
             auth: parent_auth,
         }))
     }
@@ -325,7 +333,8 @@ impl KeyOps {
         require_parent(parent.public())?;
         Ok(LoadBlob {
             inner: LoadKey::new(parent.object_handle(), blob, &self.object)
-                .map_err(Error::local)?,
+                .map_err(Error::local)?
+                .with_name(*parent.name()),
             area: blob.public_area().to_vec(),
             name_input: self.name_input,
             limits: self.object,
@@ -389,7 +398,8 @@ impl KeyOps {
     ) -> Op<Authorized<'a, PersistKey>> {
         Op::new(Authorized {
             command: PersistKey {
-                inner: EvictObject::persist(provision, key.handle(), at, &self.object),
+                inner: EvictObject::persist(provision, key.handle(), at, &self.object)
+                    .with_name(*Key::name(key)),
                 at,
                 public: key.key_public().clone(),
             },
@@ -406,7 +416,8 @@ impl KeyOps {
         provision_auth: Auth<'a>,
     ) -> Op<Authorized<'a, EvictObject>> {
         Op::new(Authorized {
-            command: EvictObject::evict(provision, key.handle(), &self.object),
+            command: EvictObject::evict(provision, key.handle(), &self.object)
+                .with_name(*Key::name(key)),
             auth: provision_auth,
         })
     }
@@ -460,7 +471,9 @@ impl KeyOps {
             ticket: HashCheckTicket::NULL,
         };
         Ok(Op::new(Authorized {
-            command: SignDigest::new(request, &self.operate).map_err(Error::local)?,
+            command: SignDigest::new(request, &self.operate)
+                .map_err(Error::local)?
+                .with_name(*key.name()),
             auth: key_auth,
         }))
     }
@@ -485,7 +498,9 @@ impl KeyOps {
             label,
         };
         Ok(Op::new(Authorized {
-            command: DecryptRsa::new(request, &self.operate).map_err(Error::local)?,
+            command: DecryptRsa::new(request, &self.operate)
+                .map_err(Error::local)?
+                .with_name(*key.name()),
             auth: key_auth,
         }))
     }
@@ -506,7 +521,9 @@ impl KeyOps {
             point,
         };
         Ok(Op::new(Authorized {
-            command: SharePoint::new(request, &self.operate).map_err(Error::local)?,
+            command: SharePoint::new(request, &self.operate)
+                .map_err(Error::local)?
+                .with_name(*key.name()),
             auth: key_auth,
         }))
     }

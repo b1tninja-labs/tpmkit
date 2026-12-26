@@ -353,6 +353,11 @@ enum Authorization<'a> {
   §18.4, §21), and `TPMS_SENSITIVE_CREATE` is the example given, so a *created authValue* can be protected. Whether the
   first `keys` release exposes it is not decided.
 
+**Built since (2026-12-25).** `KeyOps` takes `Auth::Hmac`, with `Op::in_session`; `Protection::Parameters` encrypts the
+new authValue of `create_primary` and `create_key`, the digest of `sign`, and the replies of `rsa_decrypt` and `ecdh`.
+The salt is the caller's pair. What an unsalted, unbound session protects is said at `operation::SessionPlan`
+(Part 1 19.6.14, 21.1). Policy sessions are not built. Never run against a TPM.
+
 ## 6. Errors, retry safety and secrets
 
 ### 6.1 Errors

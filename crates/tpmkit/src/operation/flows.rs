@@ -1,13 +1,13 @@
 //! The flows: what to send in a successful use. Failure, cleanup and accounting are [`super::Op`]'s.
 
 use super::FailureKind;
-use super::exec::{Auth, OperationCommand, exec};
+use super::exec::{Auth, Context, OperationCommand, exec};
 use super::op::{Flow, Step, Steps};
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
 use crate::crypto::Crypto;
 use crate::framing::SuccessResponse;
-use crate::handles::{Name, TransientHandle};
+use crate::handles::{Handle, Name, TransientHandle};
 use crate::keys::Cause;
 use crate::object::LoadResponse;
 
@@ -110,6 +110,15 @@ enum Given<'a> {
     One(Auth<'a>),
 }
 
+impl<'a> Given<'a> {
+    fn get(&self) -> &[Auth<'a>] {
+        match self {
+            Self::Slice(auths) => auths,
+            Self::One(auth) => core::slice::from_ref(auth),
+        }
+    }
+}
+
 /// [`Single`] or [`Authorized`] under way.
 pub struct SingleState<'a, C: OperationCommand> {
     command: C,
@@ -120,19 +129,19 @@ pub struct SingleState<'a, C: OperationCommand> {
 impl<C: OperationCommand> Steps for SingleState<'_, C> {
     type Output = C::Reply;
 
+    fn authorizations(&self) -> [&[Auth<'_>]; 2] {
+        [self.auths.get(), &[]]
+    }
+
     fn prepare(
         &mut self,
-        limits: &CommandLimits,
+        context: &mut Context<'_>,
         out: &mut [u8],
     ) -> Result<Step<C::Reply>, (Option<CommandCode>, FailureKind)> {
         if let Some(reply) = self.reply.take() {
             return Ok(Step::Finished(reply));
         }
-        let auths = match &self.auths {
-            Given::Slice(auths) => auths,
-            Given::One(auth) => core::slice::from_ref(auth),
-        };
-        exec(&self.command, auths, limits, out)
+        exec(&self.command, self.auths.get(), true, None, context, out)
             .map(Step::Send)
             .map_err(|kind| (Some(self.command.code()), kind))
     }
@@ -201,21 +210,27 @@ where
 {
     type Output = U::Reply;
 
+    fn authorizations(&self) -> [&[Auth<'_>]; 2] {
+        [core::slice::from_ref(&self.parent_auth), self.then_auths]
+    }
+
     fn prepare(
         &mut self,
-        limits: &CommandLimits,
+        context: &mut Context<'_>,
         out: &mut [u8],
     ) -> Result<Step<U::Reply>, (Option<CommandCode>, FailureKind)> {
         match core::mem::replace(&mut self.stage, Stage::Over) {
             Stage::Load(then) => {
                 self.stage = Stage::Load(then);
-                exec(&self.load, &[self.parent_auth], limits, out)
+                let last = self.then_auths.is_empty();
+                exec(&self.load, &[self.parent_auth], last, None, context, out)
                     .map(Step::Send)
                     .map_err(|kind| (Some(self.load.code()), kind))
             }
             Stage::Loaded(then, handle, name) => {
                 let command = then(handle, &name).map_err(|c| (None, FailureKind::Command(c)))?;
-                let sent = exec(&command, self.then_auths, limits, out)
+                let loaded = Some((Handle(handle.raw()), &name));
+                let sent = exec(&command, self.then_auths, true, loaded, context, out)
                     .map_err(|kind| (Some(command.code()), kind))?;
                 self.stage = Stage::Use(command);
                 Ok(Step::Send(sent))
