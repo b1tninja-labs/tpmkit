@@ -324,11 +324,3 @@ fn a_failed_hash_yields_no_auth_value() {
     let e = auth_value_from_passphrase(&FailingHash, HASH, &[b'a'; 40]).unwrap_err();
     assert_eq!(e, Error::Local(Cause::Crypto(CryptoError::Backend)));
 }
-
-#[test]
-#[ignore = "row \"Capability query and key template\": a template is not yet checked against the TPM's algorithms and curves"]
-fn row_not_built() {
-    panic!(
-        "row not built: check a template against the TPM's reported algorithms and curves; implement it and remove #[ignore]"
-    );
-}

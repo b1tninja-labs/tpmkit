@@ -318,3 +318,16 @@ From the text extraction of the pinned PDFs.
 - Part 1 19.6.10, Part 4 `SessionComputeBoundEntity`: the bind value is the Name combined with the authValue.
 - Part 1 Table 15 (`continueSession` may be CLEAR in the response), 19.6.15, 18.1 (one to three sessions), 18.5.
 - Part 3 5.9 and 6.1, Part 2 6.6.1: response tags; 10.5.3 (`TPM2B_NAME`), Table 155 (`TPMS_SCHEME_XOR`).
+
+## Capability query (read 2026-12-25, Rev 01.59)
+
+From `pdftotext -raw` of the pinned Parts 2 and 3 (part2 `95b27445c8a3`, part3 `d2e5e7187574`) and the Part 3 and Part 4
+code, for `keys/capability.rs`.
+
+- Part 3 30.2 (Tables 208, 209): `property` selects the first value, the next higher one if it is not implemented;
+  `moreData` is YES while values remain, and a TPM may return fewer than asked. `TPM_ALG_ID` and `TPM_ECC_CURVE` are cast
+  to the 32-bit property. 30.3 (Tables 210, 211): `TPM2_TestParms`.
+- Part 2 Table 22 (`TPM_CAP`), Table 30 (`TPMA_ALGORITHM`), Table 115 (`TPML_ECC_CURVE`), Tables 118, 119, 192 to 201.
+- Part 4 `AlgorithmCapGetImplemented` and its table `s_algorithms`, `CryptCapGetECCCurve`: entries are returned in
+  ascending order from the property; the table has no entry for `TPM_ALG_NULL`, so the check does not require one.
+  That is the reference code, not a statement about any TPM.
