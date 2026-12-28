@@ -19,6 +19,7 @@ use tpmkit::constants::{Alg, CommandCode, EccCurve, ResponseCode};
 use tpmkit::keys::{Cause, Error, Key, KeyBlob, KeyLocator, StoredError, public_key};
 use tpmkit::object::{Hierarchy, ObjectError, Provision, PublicKeyComponents};
 use tpmkit::operate::{EcdhRequest, HashCheckTicket, OperateError, SignRequest, SignScheme};
+use tpmkit::operation::dangerous;
 use tpmkit::operation::{Auth, DecryptRsa, FailureKind, RunError, SharePoint, SignDigest};
 use tpmkit::structs::{EccPoint, RsaScheme, Signature};
 use tpmkit::transport::{ScriptedTransport, TransportError};
@@ -55,31 +56,31 @@ fn flow(t: &mut ScriptedTransport, one_operation: bool) -> Result<Signature, Fai
         auth(PARENT_PASSWORD),
         auth(KEY_PASSWORD),
     );
-    let op = ops
-        .create_primary(
+    let op = dangerous::cleartext_auth(
+        ops.create_primary(
             &crypto,
             Hierarchy::Owner,
             &storage(),
             &parent_pw,
             Auth::Password(&owner),
         )
-        .unwrap()
-        .dangerously_expose_new_auth_value();
+        .unwrap(),
+    );
     let primary = drive(t, op).map_err(failed)?;
     assert_eq!(primary.kept.len(), 1);
     let parent = primary.output.key;
 
     let signature = (|| {
-        let op = ops
-            .create_key(
+        let op = dangerous::cleartext_auth(
+            ops.create_key(
                 &crypto,
                 &parent,
                 &signing(),
                 &key_pw,
                 Auth::Password(&parent_pw),
             )
-            .unwrap()
-            .dangerously_expose_new_auth_value();
+            .unwrap(),
+        );
         let blob = drive(t, op).map_err(failed)?.output.blob;
         if one_operation {
             let public = blob.public();
@@ -224,15 +225,16 @@ fn create_primary_sends_the_storage_template_and_checks_the_name() {
     let crypto = support::TestCrypto::new();
     let (owner, new) = (auth(OWNER_PASSWORD), auth(PARENT_PASSWORD));
     let make = || {
-        ops.create_primary(
-            &crypto,
-            Hierarchy::Owner,
-            &storage(),
-            &new,
-            Auth::Password(&owner),
+        dangerous::cleartext_auth(
+            ops.create_primary(
+                &crypto,
+                Hierarchy::Owner,
+                &storage(),
+                &new,
+                Auth::Password(&owner),
+            )
+            .unwrap(),
         )
-        .unwrap()
-        .dangerously_expose_new_auth_value()
     };
     let name = name_of(&area(&storage()));
     let mut t = scripted(&[Ok(primary_reply(&storage(), &name))]);
@@ -268,16 +270,16 @@ fn create_key_gives_a_blob_that_stores_and_loads_nothing() {
     let ops = key_ops();
     let parent = loaded(PARENT, &storage());
     let (p, k) = (auth(PARENT_PASSWORD), auth(KEY_PASSWORD));
-    let op = ops
-        .create_key(
+    let op = dangerous::cleartext_auth(
+        ops.create_key(
             &support::TestCrypto::new(),
             &parent,
             &signing(),
             &k,
             Auth::Password(&p),
         )
-        .unwrap()
-        .dangerously_expose_new_auth_value();
+        .unwrap(),
+    );
     let mut t = scripted(&[Ok(create_reply(&signing()))]);
     let done = drive(&mut t, op).unwrap();
     assert!(done.kept.is_empty() && done.cleanup.flushed.is_empty());

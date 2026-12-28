@@ -16,7 +16,7 @@
 //! **A new key's authValue that is not empty** is sent only where it is hidden: the operations of `create_primary` and
 //! `create_key` are refused before anything is sent with a password authorization, with
 //! [`crate::operation::Protection::AuthorizationOnly`], and with an unsalted, unbound session over an empty authValue.
-//! [`Op::dangerously_expose_new_auth_value`] overrides that. See [`crate::operation::SessionPlan`] for the rest, and
+//! [`crate::operation::dangerous::cleartext_auth`] overrides that. See [`crate::operation::SessionPlan`] for the rest, and
 //! for what the encryption is worth: it is only as strong as the session's key and the authValue.
 
 use core::fmt;

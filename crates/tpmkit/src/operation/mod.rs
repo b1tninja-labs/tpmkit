@@ -28,6 +28,7 @@
 //! party on the path can forge any code. It speaks of the TPM-wide counter only. Nothing here has been run against a
 //! TPM or a simulator.
 
+pub mod dangerous;
 mod drive;
 mod exec;
 mod flows;

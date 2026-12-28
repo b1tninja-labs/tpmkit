@@ -38,7 +38,7 @@ pub enum Protection {
 /// [`Protection::Parameters`], and the session is salted, or bound to an entity whose authValue is not empty, or
 /// authorizes with an authValue that is not empty. A password authorization hides nothing and is refused too. The
 /// refusal comes before anything is sent; for the command [`super::WithLoadedKey`] makes after the load, before that
-/// command. [`super::Op::dangerously_expose_new_auth_value`] sends it all the same. An empty new authValue needs none
+/// command. [`super::dangerous::cleartext_auth`] sends it all the same. An empty new authValue needs none
 /// of this.
 ///
 /// **What an unsalted, unbound session does not protect.** It has no session key (Part 1 19.6.9). Its HMAC key is the

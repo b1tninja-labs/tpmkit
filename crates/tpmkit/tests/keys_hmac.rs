@@ -29,6 +29,7 @@ use tpmkit::marshal::MarshalError;
 use tpmkit::object::Creation;
 use tpmkit::object::{Hierarchy, Provision};
 use tpmkit::operate::{HashCheckTicket, SignRequest, SignScheme};
+use tpmkit::operation::dangerous;
 use tpmkit::operation::{
     AfterLost, AttemptStatus, Auth, Authorized, Buffers, CommandHandle, Completed, CreateKey, Env,
     Failure, FailureKind, LeftBehind, Next, Op, Operation, OperationCommand, OperationKnobs,
@@ -331,7 +332,7 @@ fn authorization_only_protects_the_parent_auth_value_and_not_the_new_one() {
             .in_session(&plan(Protection::AuthorizationOnly, None))
     };
     refused_unsent(create());
-    drive(&mut model, create().dangerously_expose_new_auth_value()).unwrap();
+    drive(&mut model, dangerous::cleartext_auth(create())).unwrap();
     assert!(holds(&model.sent[1], KEY_AUTH));
     assert_eq!(attributes(&model.sent[1]), 0);
     assert_eq!(model.created_auths, [KEY_AUTH]);
@@ -1015,14 +1016,13 @@ fn the_caller_can_say_to_expose_a_new_auth_value() {
     let parent = loaded(PARENT, &storage());
     let mut model = Model::new(b"");
     model.insert(PARENT, *Key::name(&parent), b"");
-    let op = create_under(&parent, KEY_AUTH, kept_hmac(b""))
-        .in_session(&std_plan())
-        .dangerously_expose_new_auth_value();
+    let op = dangerous::cleartext_auth(
+        create_under(&parent, KEY_AUTH, kept_hmac(b"")).in_session(&std_plan()),
+    );
     drive(&mut model, op).unwrap();
     assert_eq!(model.created_auths, [KEY_AUTH]);
 
-    let op = create_under(&parent, KEY_AUTH, kept_password(PARENT_AUTH))
-        .dangerously_expose_new_auth_value();
+    let op = dangerous::cleartext_auth(create_under(&parent, KEY_AUTH, kept_password(PARENT_AUTH)));
     let mut t = scripted(&[Ok(create_reply(&signing()))]);
     key_fixtures::drive(&mut t, op).unwrap();
     assert!(holds(&t.sent()[0], KEY_AUTH));
@@ -1040,7 +1040,7 @@ fn the_caller_can_say_to_expose_a_new_auth_value() {
         op.next_command(&mut env, &mut command),
         Next::Done(Err(_))
     ));
-    let mut late = op.dangerously_expose_new_auth_value();
+    let mut late = dangerous::cleartext_auth(op);
     let Next::Done(Err(e)) = late.next_command(&mut env, &mut command) else {
         panic!("sent")
     };

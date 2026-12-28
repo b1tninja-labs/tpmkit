@@ -24,7 +24,7 @@ is `Auth::Hmac`: a password beside it is refused before anything is sent. A succ
 
 A command for which `OperationCommand::sends_new_auth_value` is true (`CreateKey` and `CreatePrimary` with a new
 authValue that is not empty; by default any command code that carries a new authValue) is refused unless the session
-hides it, or after `Op::dangerously_expose_new_auth_value` (the rule is at `operation::SessionPlan`). The check is made
+hides it, or after `operation::dangerous::cleartext_auth` (the rule is at `operation::SessionPlan`). The check is made
 before `TPM2_StartAuthSession` for the commands known then, and again as each command is made, so the command
 `WithLoadedKey` makes after its load is refused then and the key and session are flushed.
 

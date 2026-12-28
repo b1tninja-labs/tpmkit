@@ -218,12 +218,8 @@ impl<F: Flow> Op<F> {
         self
     }
 
-    /// **Unsafe for the secret, off unless called.** Send a new authValue that the authorization does not hide: in
-    /// the clear (a password, or [`super::Protection::AuthorizationOnly`]), or encrypted under a key anyone who saw the
-    /// exchange can make (an unsalted, unbound session over an empty authValue). Whoever sees the command then has
-    /// the new authValue. See [`SessionPlan`]. Call it before the first command.
-    #[must_use]
-    pub fn dangerously_expose_new_auth_value(mut self) -> Self {
+    /// [`super::dangerous::cleartext_auth`].
+    pub(super) fn expose_new_auth(mut self) -> Self {
         if self.handed_out == 0 && !self.done {
             self.expose_new_auth = true;
         } else {

@@ -71,7 +71,7 @@ pub trait OperationCommand {
     }
     /// Whether the command gives an entity a new authValue that is not empty. An operation sends such a command only
     /// under a session that encrypts its first parameter with a key the exchange does not give away, or after
-    /// [`super::Op::dangerously_expose_new_auth_value`] ([`super::SessionPlan`]).
+    /// [`super::dangerous::cleartext_auth`] ([`super::SessionPlan`]).
     ///
     /// The default says so for every command code that carries a new authValue, empty or not, so that a command of
     /// the caller's is refused rather than sent in the clear. It knows no other code: a command that carries one by
@@ -132,7 +132,7 @@ pub struct Context<'c> {
     pub(super) limits: &'c CommandLimits,
     pub(super) crypto: &'c mut dyn Crypto,
     pub(super) session: Option<&'c mut Active>,
-    /// [`super::Op::dangerously_expose_new_auth_value`] was called.
+    /// [`super::dangerous::cleartext_auth`] was called.
     pub(super) expose_new_auth: bool,
 }
 

@@ -362,7 +362,7 @@ The salt is the caller's pair. What an unsalted, unbound session protects is sai
 empty are refused before anything is sent, with `SessionError::UnprotectedNewAuth`, unless it goes encrypted under a
 key the exchange does not give away: parameter encryption in a session that is salted, or bound to an entity with an
 authValue that is not empty, or that authorizes with one. So a password, `AuthorizationOnly`, and an unsalted, unbound
-session over an empty authValue are refused. `Op::dangerously_expose_new_auth_value` overrides it for one operation; an
+session over an empty authValue are refused. `operation::dangerous::cleartext_auth` overrides it for one operation; an
 empty new authValue is not affected. How strong an authValue is, and whether a salt's key can be trusted, are not
 judged.
 

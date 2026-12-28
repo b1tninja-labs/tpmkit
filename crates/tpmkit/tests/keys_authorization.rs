@@ -20,6 +20,7 @@ use tpmkit::crypto::CFB_SEGMENT_FULL_BLOCK;
 use tpmkit::keys::{Cause, Error, TemplateError, auth_value_from_passphrase};
 use tpmkit::object::{Hierarchy, Provision};
 use tpmkit::operate::SignScheme;
+use tpmkit::operation::dangerous;
 use tpmkit::operation::{
     AfterLost, AttemptStatus, Auth, Buffers, Env, OperationKnobs, Protection, SessionPlan, run,
 };
@@ -38,16 +39,17 @@ fn the_hierarchy_authorization_and_the_new_auth_value_are_not_mixed() {
     let mut new = NEW_MARKER.to_vec();
     new.extend([0, 0, 0]);
     let new = AuthValue::from_raw(new);
-    let op = key_ops()
-        .create_primary(
-            &support::TestCrypto::new(),
-            Hierarchy::Owner,
-            &storage(),
-            &new,
-            Auth::Password(&owner),
-        )
-        .unwrap()
-        .dangerously_expose_new_auth_value();
+    let op = dangerous::cleartext_auth(
+        key_ops()
+            .create_primary(
+                &support::TestCrypto::new(),
+                Hierarchy::Owner,
+                &storage(),
+                &new,
+                Auth::Password(&owner),
+            )
+            .unwrap(),
+    );
     let shown = format!("{op:?}");
     let name = name_of(&area(&storage()));
     let mut t = scripted(&[Ok(primary_reply(&storage(), &name))]);
@@ -98,16 +100,17 @@ fn a_long_passphrase_creates_and_uses_a_key_with_the_same_digest() {
     let value = auth_value_from_passphrase(&crypto, Alg::SHA256, &passphrase).unwrap();
     let parent_pw = AuthValue::from_raw(b"parent");
     let parent = loaded(PARENT, &storage());
-    let op = key_ops()
-        .create_key(
-            &crypto,
-            &parent,
-            &signing(),
-            &value,
-            Auth::Password(&parent_pw),
-        )
-        .unwrap()
-        .dangerously_expose_new_auth_value();
+    let op = dangerous::cleartext_auth(
+        key_ops()
+            .create_key(
+                &crypto,
+                &parent,
+                &signing(),
+                &value,
+                Auth::Password(&parent_pw),
+            )
+            .unwrap(),
+    );
     let mut t = scripted(&[Ok(create_reply(&signing()))]);
     drive(&mut t, op).unwrap();
     let created = parts(&t.sent()[0], 1).1[4..4 + 32].to_vec();
