@@ -3,6 +3,7 @@
 use super::FailureKind;
 use super::exec::{Auth, Context, OperationCommand, exec};
 use super::op::{Flow, Step, Steps};
+use super::session::Cover;
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
 use crate::crypto::Crypto;
@@ -119,6 +120,18 @@ impl<'a> Given<'a> {
     }
 }
 
+/// Whether `command`, authorized by `auths`, would send a new authValue that `cover` does not hide. A command with no
+/// authorization given is left to the check of their number.
+fn exposes<C: OperationCommand>(command: &C, auths: &[Auth<'_>], cover: Option<Cover>) -> bool {
+    command.sends_new_auth_value()
+        && auths.iter().any(|auth| match auth {
+            Auth::Password(_) => true,
+            Auth::Hmac { auth_value, .. } => {
+                !cover.is_some_and(|c| c.conceals(command, auth_value))
+            }
+        })
+}
+
 /// [`Single`] or [`Authorized`] under way.
 pub struct SingleState<'a, C: OperationCommand> {
     command: C,
@@ -131,6 +144,10 @@ impl<C: OperationCommand> Steps for SingleState<'_, C> {
 
     fn authorizations(&self) -> [&[Auth<'_>]; 2] {
         [self.auths.get(), &[]]
+    }
+
+    fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
+        self.reply.is_none() && exposes(&self.command, self.auths.get(), cover)
     }
 
     fn prepare(
@@ -212,6 +229,11 @@ where
 
     fn authorizations(&self) -> [&[Auth<'_>]; 2] {
         [core::slice::from_ref(&self.parent_auth), self.then_auths]
+    }
+
+    /// Only the load is made yet. The command `then` makes is asked about when it is.
+    fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
+        exposes(&self.load, &[self.parent_auth], cover)
     }
 
     fn prepare(

@@ -196,6 +196,7 @@ macro_rules! load_and_create {
             then: |h, _: &Name| create_key(h),
             then_auths: $key,
         })
+        .dangerously_expose_new_auth_value()
     };
 }
 
@@ -328,7 +329,8 @@ fn a_single_command_that_loads_is_flushed_unless_it_is_kept() {
     let mut op = Op::new(Single {
         command: command(),
         auths: &auths,
-    });
+    })
+    .dangerously_expose_new_auth_value();
     let done = drive(&mut t, &mut op).unwrap();
     assert_eq!(done.output.handle.raw(), FIRST);
     assert_eq!(done.cleanup.flushed, [Handle(FIRST)]);
@@ -337,7 +339,8 @@ fn a_single_command_that_loads_is_flushed_unless_it_is_kept() {
     let mut op = Op::new(KeepLoaded(Single {
         command: command(),
         auths: &auths,
-    }));
+    }))
+    .dangerously_expose_new_auth_value();
     let done = drive(&mut t, &mut op).unwrap();
     assert_eq!(t.sent().len(), 1);
     assert_eq!(done.kept.len(), 1);
@@ -360,7 +363,8 @@ fn keep_loaded_does_not_keep_anything_after_a_failure() {
         expect_name: None,
         then: |h, _: &Name| create_key(h),
         then_auths: k,
-    }));
+    }))
+    .dangerously_expose_new_auth_value();
     let e = drive(&mut t, &mut op).unwrap_err();
     assert_eq!(went(&t), [LOAD, CREATE, Went::Flush(FIRST)]);
     assert_eq!(e.failure.cleanup.flushed, [Handle(FIRST)]);
@@ -572,7 +576,8 @@ fn a_command_that_cannot_be_made_sends_nothing_more() {
         expect_name: None,
         then: |h, _: &Name| create_key(h),
         then_auths: &[],
-    });
+    })
+    .dangerously_expose_new_auth_value();
     let e = drive(&mut t, &mut op).unwrap_err();
     assert_eq!(
         e.failure.kind,

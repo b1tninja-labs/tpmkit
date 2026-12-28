@@ -3,6 +3,7 @@
 
 use alloc::vec::Vec;
 
+use super::OperationCommand;
 use crate::auth::AuthValue;
 use crate::constants::{Alg, SessionType};
 use crate::crypto::{Crypto, SessionKdf, cfb_encrypt, xor_obfuscate};
@@ -18,7 +19,7 @@ use crate::session::{
 /// What the session of an operation does besides authorizing. There is no `Default`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
-    /// HMAC authorization only. Parameters travel in the clear, **a new key's authValue among them**.
+    /// HMAC authorization only. Parameters travel in the clear, so a command with a new authValue is refused.
     AuthorizationOnly,
     /// Also encrypt what a command marks as [`super::SensitiveParameters`]: `decrypt` for its first command
     /// parameter, `encrypt` for its first response parameter. A command that marks nothing is only authorized.
@@ -32,13 +33,21 @@ pub enum Protection {
 
 /// The HMAC session an operation starts, uses and flushes, given to [`super::Op::in_session`]. There is no `Default`.
 ///
+/// **A new authValue.** A command that gives an entity an authValue that is not empty (`create_primary`,
+/// `create_key`) is refused with [`SessionError::UnprotectedNewAuth`] unless the session hides it: the protection is
+/// [`Protection::Parameters`], and the session is salted, or bound to an entity whose authValue is not empty, or
+/// authorizes with an authValue that is not empty. A password authorization hides nothing and is refused too. The
+/// refusal comes before anything is sent; for the command [`super::WithLoadedKey`] makes after the load, before that
+/// command. [`super::Op::dangerously_expose_new_auth_value`] sends it all the same. An empty new authValue needs none
+/// of this.
+///
 /// **What an unsalted, unbound session does not protect.** It has no session key (Part 1 19.6.9). Its HMAC key is the
 /// authValue alone, so a party that sees a command and its successful reply can test guesses of a weak authValue off
 /// line, where the TPM's dictionary-attack protection does nothing (Part 1 19.6.14). Parameter encryption through it is
 /// keyed by the authValue of the entity the session authorizes and by nonces sent in the clear (Part 1 21.1): it is no
-/// stronger than that authValue. With an empty one (an owner hierarchy often has one) it protects nothing: the new
-/// authValue of `create_primary` can be read by anyone who saw the exchange, and a reply's HMAC can be made by anyone.
-/// A guessed parent authValue also opens the new authValue that was encrypted under it.
+/// stronger than that authValue. With an empty one (an owner hierarchy often has one) it protects nothing, and a
+/// reply's HMAC can be made by anyone. A guessed parent authValue also opens the new authValue that was encrypted
+/// under it, and the refusal above does not judge how strong an authValue is.
 ///
 /// **What it does protect.** The authValue that authorizes is not itself sent. Against a party that does not know or
 /// guess it, the encrypted parameter stays unread, and a reply that was altered or made up is refused. An error reply
@@ -47,7 +56,8 @@ pub enum Protection {
 /// A salt the party cannot recover, or a bind entity with a strong authValue that it has not learnt, adds entropy that
 /// removes the off-line guess (Part 1 19.6.14). A salt must be new for each session. The pair is the caller's: this
 /// crate implements neither RSA-OAEP nor ECDH, and does not check that `key` is a key the caller trusts. A salt
-/// encrypted to a key of the attacker's protects nothing from the attacker.
+/// encrypted to a key of the attacker's protects nothing from the attacker, and the refusal above takes any salt as
+/// one the party cannot recover.
 ///
 /// With [`crate::session::EmptyKeyHmac::Omit`] and an empty HMAC key, no HMAC is sent and an empty one is accepted
 /// back (Part 1 19.6.15). Encryption does not hide the size of a parameter, so the length of a new authValue shows.
@@ -103,6 +113,21 @@ impl OwnedStart {
         self.bind.is_some()
     }
 
+    /// What the session this plans would hide.
+    pub(super) fn cover(&self) -> Cover {
+        Cover {
+            encrypts: matches!(self.protection, Protection::Parameters { .. }),
+            secret_key: self
+                .salt
+                .as_ref()
+                .is_some_and(|(_, salt, _)| !salt.is_empty())
+                || self
+                    .bind
+                    .as_ref()
+                    .is_some_and(|(_, _, auth)| is_secret(auth)),
+        }
+    }
+
     /// Whether the plan asks for encryption with no algorithm to do it.
     pub(super) fn lacks_symmetric(&self) -> bool {
         matches!(
@@ -148,6 +173,7 @@ impl OwnedStart {
         let terms = Terms {
             nonce_len: self.nonce_len,
             protection: self.protection,
+            cover: self.cover(),
         };
         Ok((start, terms))
     }
@@ -184,11 +210,36 @@ fn check_encryption(
     Ok(())
 }
 
+/// Whether an authValue holds anything a party could not know. The TPM drops trailing zeros (Part 1 19.6.5).
+fn is_secret(auth: &AuthValue) -> bool {
+    auth.expose().iter().any(|b| *b != 0)
+}
+
+/// What a session can hide of a command.
+#[derive(Clone, Copy)]
+pub struct Cover {
+    encrypts: bool,
+    /// The session key takes in a salt or the authValue of a bind entity that is not empty.
+    secret_key: bool,
+}
+
+impl Cover {
+    /// Whether the first parameter of `command`, authorized by `auth_value`, goes out encrypted under a key that
+    /// the exchange does not give away. `sessionValue` is the session key and the authValue (Part 1 21.1): with
+    /// neither a secret, anyone who saw the nonces can make it.
+    pub(super) fn conceals<C: OperationCommand>(self, command: &C, auth_value: &AuthValue) -> bool {
+        self.encrypts
+            && command.sensitive_parameters().command
+            && (self.secret_key || is_secret(auth_value))
+    }
+}
+
 /// How a started session is used.
 #[derive(Clone, Copy)]
 pub(super) struct Terms {
     nonce_len: usize,
     protection: Protection,
+    cover: Cover,
 }
 
 /// A started session.
@@ -222,6 +273,10 @@ impl Active {
 
     pub(super) fn handle(&self) -> u32 {
         self.session.handle().raw()
+    }
+
+    pub(super) const fn cover(&self) -> Cover {
+        self.terms.cover
     }
 
     /// Whether a verified reply closed the session.

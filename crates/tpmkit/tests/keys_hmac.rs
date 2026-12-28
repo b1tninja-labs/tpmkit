@@ -19,20 +19,27 @@ use tpm_model::{Fault, Model, RH_OWNER, auth_fail, encrypted_salt};
 use tpmkit::auth::AuthValue;
 use tpmkit::commands::{CommandLimits, ResponseError};
 use tpmkit::constants::{Alg, CommandCode, SessionType};
+use tpmkit::crypto::Crypto;
 use tpmkit::crypto::{CFB_SEGMENT_FULL_BLOCK, CryptoError};
+use tpmkit::framing::SuccessResponse;
+use tpmkit::handles::Name;
 use tpmkit::handles::{Handle, TransientHandle};
 use tpmkit::keys::{Cause, Key, KeyBlob, LoadedKey};
+use tpmkit::marshal::MarshalError;
+use tpmkit::object::Creation;
 use tpmkit::object::{Hierarchy, Provision};
 use tpmkit::operate::{HashCheckTicket, SignRequest, SignScheme};
 use tpmkit::operation::{
-    AfterLost, AttemptStatus, Auth, Authorized, Buffers, Completed, Env, Failure, FailureKind,
-    LeftBehind, Next, Op, Operation, OperationKnobs, Protection, RunError, SessionPlan, SignDigest,
-    run,
+    AfterLost, AttemptStatus, Auth, Authorized, Buffers, CommandHandle, Completed, CreateKey, Env,
+    Failure, FailureKind, LeftBehind, Next, Op, Operation, OperationCommand, OperationKnobs,
+    Protection, RunError, SessionPlan, SignDigest, run,
 };
+use tpmkit::secret::SecretBytes;
 use tpmkit::session::{
     AuthTarget, AuthTrim, Bind, EmptyKeyHmac, ParameterKnobs, Salt, SessionError, SessionKnobs,
     SessionSymmetric, StartParameters, XorHash,
 };
+use tpmkit::structs::SensitiveCreate;
 use tpmkit::structs::{EccPoint, RsaScheme};
 use tpmkit::transport::TransportError;
 
@@ -309,18 +316,22 @@ fn a_session_bound_to_the_parent_creates_and_uses_keys() {
     never_sent(&model, &[PARENT_AUTH, KEY_AUTH]);
 }
 
-/// Without parameter encryption the new authValue does go out in the clear, as [`Protection`] says.
+/// Without parameter encryption the new authValue would go out in the clear, so it is sent only when the caller says
+/// so.
 #[test]
 fn authorization_only_protects_the_parent_auth_value_and_not_the_new_one() {
     let parent = loaded(PARENT, &storage());
     let mut model = Model::new(OWNER_AUTH);
     model.insert(PARENT, *Key::name(&parent), PARENT_AUTH);
     let (pa, ka) = (auth(PARENT_AUTH), auth(KEY_AUTH));
-    let op = key_ops()
-        .create_key(&TestCrypto::new(), &parent, &signing(), &ka, hmac(&pa))
-        .unwrap()
-        .in_session(&plan(Protection::AuthorizationOnly, None));
-    drive(&mut model, op).unwrap();
+    let create = || {
+        key_ops()
+            .create_key(&TestCrypto::new(), &parent, &signing(), &ka, hmac(&pa))
+            .unwrap()
+            .in_session(&plan(Protection::AuthorizationOnly, None))
+    };
+    refused_unsent(create());
+    drive(&mut model, create().dangerously_expose_new_auth_value()).unwrap();
     assert!(holds(&model.sent[1], KEY_AUTH));
     assert_eq!(attributes(&model.sent[1]), 0);
     assert_eq!(model.created_auths, [KEY_AUTH]);
@@ -865,4 +876,263 @@ fn cancel_and_a_late_session() {
         }
     };
     assert_eq!(result.unwrap_err().kind, FailureKind::Misuse);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A new authValue that the session would not hide
+// ---------------------------------------------------------------------------------------------------------------------
+
+#[track_caller]
+fn refused_unsent<O: Operation>(op: O) {
+    let mut model = Model::new(b"");
+    let e = drive(&mut model, op).err().expect("refused");
+    assert!(model.sent.is_empty(), "{:?}", model.codes());
+    assert_eq!(e.failure.attempt, AttemptStatus::NotAttempted);
+    assert_eq!(
+        e.failure.kind,
+        FailureKind::Command(Cause::Session(SessionError::UnprotectedNewAuth))
+    );
+}
+
+fn create_under(
+    parent: &LoadedKey,
+    new: &[u8],
+    with: Auth<'static>,
+) -> Op<Authorized<'static, CreateKey>> {
+    key_ops()
+        .create_key(&TestCrypto::new(), parent, &signing(), &auth(new), with)
+        .unwrap()
+}
+
+/// The authorization of an entity with `value`, kept for the length of the test.
+fn kept_hmac(value: &[u8]) -> Auth<'static> {
+    hmac(Box::leak(Box::new(auth(value))))
+}
+
+fn kept_password(value: &[u8]) -> Auth<'static> {
+    Auth::Password(Box::leak(Box::new(auth(value))))
+}
+
+/// A plan bound to the object at [`KEY`], whose authValue is `value`.
+fn bound_to(name: Name, value: &AuthValue) -> SessionPlan<'_> {
+    let mut plan = plan(parameters(AES128), None);
+    plan.start.bind = Bind::Entity {
+        handle: Handle(KEY),
+        name,
+        auth_value: value,
+    };
+    plan
+}
+
+#[test]
+fn a_password_never_carries_a_new_auth_value_unasked() {
+    let parent = loaded(PARENT, &storage());
+    refused_unsent(create_under(&parent, KEY_AUTH, kept_password(PARENT_AUTH)));
+    let (oa, ka) = (auth(OWNER_AUTH), auth(KEY_AUTH));
+    let crypto = TestCrypto::new();
+    let primary = key_ops()
+        .create_primary(
+            &crypto,
+            Hierarchy::Owner,
+            &storage(),
+            &ka,
+            Auth::Password(&oa),
+        )
+        .unwrap();
+    refused_unsent(primary);
+}
+
+#[test]
+fn a_session_without_encryption_does_not_carry_a_new_auth_value_unasked() {
+    let parent = loaded(PARENT, &storage());
+    let encrypted = encrypted_salt(&SALT);
+    for salt in [None, Some(&encrypted[..])] {
+        let op = create_under(&parent, KEY_AUTH, kept_hmac(PARENT_AUTH))
+            .in_session(&plan(Protection::AuthorizationOnly, salt));
+        refused_unsent(op);
+    }
+}
+
+/// No salt, no secret of a bind entity and an empty authValue (trailing zeros are no authValue): anyone who saw the
+/// nonces could make the key.
+#[test]
+fn a_session_with_no_secret_does_not_carry_a_new_auth_value_unasked() {
+    let parent = loaded(PARENT, &storage());
+    let name = *Key::name(&loaded(KEY, &signing()));
+    for empty in [&b""[..], &[0, 0]] {
+        for symmetric in [AES128, XOR] {
+            let op = create_under(&parent, KEY_AUTH, kept_hmac(empty))
+                .in_session(&plan(parameters(symmetric), None));
+            refused_unsent(op);
+        }
+        let bind_auth = auth(empty);
+        let op =
+            create_under(&parent, KEY_AUTH, kept_hmac(b"")).in_session(&bound_to(name, &bind_auth));
+        refused_unsent(op);
+    }
+}
+
+#[test]
+fn a_salt_or_a_bind_secret_hides_a_new_auth_value_under_an_empty_authorization() {
+    let parent = loaded(PARENT, &storage());
+    let name = *Key::name(&loaded(KEY, &signing()));
+    let encrypted = encrypted_salt(&SALT);
+    let bind_auth = auth(OWNER_AUTH);
+    for session in [
+        plan(parameters(AES128), Some(&encrypted)),
+        bound_to(name, &bind_auth),
+    ] {
+        let mut model = Model::new(b"");
+        model.insert(PARENT, *Key::name(&parent), b"");
+        model.insert(KEY, name, OWNER_AUTH);
+        let op = create_under(&parent, KEY_AUTH, kept_hmac(b"")).in_session(&session);
+        drive(&mut model, op).unwrap();
+        assert_eq!(model.created_auths, [KEY_AUTH]);
+        never_sent(&model, &[KEY_AUTH]);
+    }
+}
+
+#[test]
+fn an_empty_new_auth_value_needs_no_protection() {
+    let parent = loaded(PARENT, &storage());
+    for new in [&b""[..], &[0, 0]] {
+        let mut model = Model::new(b"");
+        model.insert(PARENT, *Key::name(&parent), PARENT_AUTH);
+        let op = create_under(&parent, new, kept_hmac(PARENT_AUTH))
+            .in_session(&plan(Protection::AuthorizationOnly, None));
+        drive(&mut model, op).unwrap();
+        assert_eq!(model.created_auths, [b""]);
+
+        let op = create_under(&parent, new, kept_password(PARENT_AUTH));
+        let mut t = scripted(&[Ok(create_reply(&signing()))]);
+        key_fixtures::drive(&mut t, op).unwrap();
+    }
+}
+
+/// The opt-in is per operation and has to come before the first command.
+#[test]
+fn the_caller_can_say_to_expose_a_new_auth_value() {
+    let parent = loaded(PARENT, &storage());
+    let mut model = Model::new(b"");
+    model.insert(PARENT, *Key::name(&parent), b"");
+    let op = create_under(&parent, KEY_AUTH, kept_hmac(b""))
+        .in_session(&std_plan())
+        .dangerously_expose_new_auth_value();
+    drive(&mut model, op).unwrap();
+    assert_eq!(model.created_auths, [KEY_AUTH]);
+
+    let op = create_under(&parent, KEY_AUTH, kept_password(PARENT_AUTH))
+        .dangerously_expose_new_auth_value();
+    let mut t = scripted(&[Ok(create_reply(&signing()))]);
+    key_fixtures::drive(&mut t, op).unwrap();
+    assert!(holds(&t.sent()[0], KEY_AUTH));
+
+    let bounds = CommandLimits::unbounded();
+    let mut crypto = TestCrypto::new();
+    let mut env = Env {
+        crypto: &mut crypto,
+        limits: &bounds,
+        knobs: knobs(),
+    };
+    let mut op = create_under(&parent, KEY_AUTH, kept_hmac(b"")).in_session(&std_plan());
+    let mut command = [0; 1024];
+    assert!(matches!(
+        op.next_command(&mut env, &mut command),
+        Next::Done(Err(_))
+    ));
+    let mut late = op.dangerously_expose_new_auth_value();
+    let Next::Done(Err(e)) = late.next_command(&mut env, &mut command) else {
+        panic!("sent")
+    };
+    assert_eq!(e.kind, FailureKind::Misuse);
+}
+
+/// The command a loaded key is used for is made after the load: it is refused then, and what was loaded is flushed.
+#[test]
+fn a_new_auth_value_after_a_load_is_refused_before_its_command() {
+    let (mut model, parent, blob) = world();
+    let pa = auth(PARENT_AUTH);
+    let weak = [kept_hmac(b"")];
+    let op = key_ops()
+        .with_blob(
+            &parent,
+            &blob,
+            hmac(&pa),
+            |handle: TransientHandle, name: &Name| {
+                let sensitive = SensitiveCreate {
+                    user_auth: SecretBytes::new(KEY_AUTH.to_vec()),
+                    data: SecretBytes::new(Vec::new()),
+                };
+                let template = public_of(&signing());
+                let creation = Creation {
+                    sensitive: &sensitive,
+                    template: template.public(),
+                    outside_info: &[],
+                    creation_pcr: &[],
+                };
+                let command = CreateKey::new(handle.into(), &creation, &key_ops().object)?;
+                Ok::<_, Cause>(command.with_name(*name))
+            },
+            &weak,
+        )
+        .unwrap()
+        .in_session(&std_plan());
+    let e = drive(&mut model, op).unwrap_err();
+    assert_eq!(
+        e.failure.kind,
+        FailureKind::Command(Cause::Session(SessionError::UnprotectedNewAuth))
+    );
+    assert_eq!(model.codes(), [START, LOAD, FLUSH, FLUSH]);
+    assert_eq!(model.loaded(), (vec![PARENT], vec![]));
+}
+
+/// A command of the caller's with a code that carries a new authValue is taken to carry one, and marking nothing to
+/// encrypt it goes out in the clear whatever the session.
+struct OwnChangeAuth;
+
+impl OperationCommand for OwnChangeAuth {
+    type Reply = ();
+
+    fn code(&self) -> CommandCode {
+        CommandCode::HIERARCHY_CHANGE_AUTH
+    }
+
+    fn handles(&self) -> [Option<CommandHandle<'_>>; 3] {
+        let owner = CommandHandle {
+            handle: Handle(RH_OWNER),
+            name: None,
+            needs_auth: true,
+        };
+        [Some(owner), None, None]
+    }
+
+    fn write_parameters(&self, _: &mut [u8], _: &CommandLimits) -> Result<usize, MarshalError> {
+        Ok(0)
+    }
+
+    fn response_handles(&self) -> usize {
+        0
+    }
+
+    fn parse_reply(
+        &self,
+        _: &SuccessResponse<'_>,
+        _: &dyn Crypto,
+        _: &CommandLimits,
+    ) -> Result<(), Cause> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_command_of_the_callers_that_changes_an_auth_value_is_refused_too() {
+    let owner = auth(OWNER_AUTH);
+    let make = |with| {
+        Op::new(Authorized {
+            command: OwnChangeAuth,
+            auth: with,
+        })
+    };
+    refused_unsent(make(Auth::Password(&owner)));
+    refused_unsent(make(hmac(&owner)).in_session(&std_plan()));
 }

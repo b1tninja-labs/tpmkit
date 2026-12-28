@@ -69,6 +69,26 @@ pub trait OperationCommand {
             response: false,
         }
     }
+    /// Whether the command gives an entity a new authValue that is not empty. An operation sends such a command only
+    /// under a session that encrypts its first parameter with a key the exchange does not give away, or after
+    /// [`super::Op::dangerously_expose_new_auth_value`] ([`super::SessionPlan`]).
+    ///
+    /// The default says so for every command code that carries a new authValue, empty or not, so that a command of
+    /// the caller's is refused rather than sent in the clear. It knows no other code: a command that carries one by
+    /// another route has to say so here.
+    fn sends_new_auth_value(&self) -> bool {
+        matches!(
+            self.code(),
+            CommandCode::CREATE
+                | CommandCode::CREATE_PRIMARY
+                | CommandCode::CREATE_LOADED
+                | CommandCode::OBJECT_CHANGE_AUTH
+                | CommandCode::HIERARCHY_CHANGE_AUTH
+                | CommandCode::NV_DEFINE_SPACE
+                | CommandCode::NV_CHANGE_AUTH
+                | CommandCode::PCR_SET_AUTH_VALUE
+        )
+    }
 }
 
 /// Which first parameters of a command and of its reply are worth encrypting. Each must be a sized buffer.
@@ -112,6 +132,8 @@ pub struct Context<'c> {
     pub(super) limits: &'c CommandLimits,
     pub(super) crypto: &'c mut dyn Crypto,
     pub(super) session: Option<&'c mut Active>,
+    /// [`super::Op::dangerously_expose_new_auth_value`] was called.
+    pub(super) expose_new_auth: bool,
 }
 
 /// The Names of the handles of a command, for `cpHash`.
@@ -145,6 +167,25 @@ fn session_failure(e: SessionError) -> FailureKind {
     FailureKind::Command(e.into())
 }
 
+/// The refusal of [`super::Op`] before anything is sent, asked again for the command a flow makes only after its first
+/// was answered.
+fn refuse_exposed_new_auth<C: OperationCommand>(
+    command: &C,
+    auths: &[Auth<'_>],
+    context: &Context<'_>,
+) -> Result<(), SessionError> {
+    let concealed = match (auths, context.session.as_deref()) {
+        (&[Auth::Hmac { auth_value, .. }], Some(active)) => {
+            active.cover().conceals(command, auth_value)
+        }
+        _ => false,
+    };
+    if command.sends_new_auth_value() && !context.expose_new_auth && !concealed {
+        return Err(SessionError::UnprotectedNewAuth);
+    }
+    Ok(())
+}
+
 /// Make `command` with `auths` in `out`. `last` says that no later command of the operation uses the session, and
 /// `loaded` is a key whose Name the operation knows.
 pub(super) fn exec<C: OperationCommand>(
@@ -167,6 +208,7 @@ pub(super) fn exec<C: OperationCommand>(
         };
         return Err(FailureKind::Command(e.into()));
     }
+    refuse_exposed_new_auth(command, auths, context).map_err(session_failure)?;
     let raw: Vec<u32> = handles.iter().flatten().map(|h| h.handle.raw()).collect();
     // The parameters may hold a secret, so the scratch buffer is wiped on every path (`SecretBytes` on drop).
     let mut scratch = alloc::vec![0u8; out.len()];

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::exec::{Auth, Context, Sent};
-use super::session::{Active, OwnedStart, SessionPlan, Terms};
+use super::session::{Active, Cover, OwnedStart, SessionPlan, Terms};
 use super::{
     AfterLost, AttemptStatus, CleanupReport, Completed, Env, Failure, FailureKind, LeftBehind,
     Next, Operation, Resource, ResourceKind, StepId,
@@ -37,6 +37,8 @@ pub trait Steps {
     type Output;
     /// Every authorization the flow was given.
     fn authorizations(&self) -> [&[Auth<'_>]; 2];
+    /// Whether a command that is already made has a new authValue that `cover` (no session: `None`) would not hide.
+    fn exposes_new_auth(&self, cover: Option<Cover>) -> bool;
     /// Make the next command in `out`, or give the result. The error carries the code of the command being made.
     fn prepare(
         &mut self,
@@ -88,6 +90,7 @@ struct First {
 }
 
 /// An [`Operation`] running the flow `F`.
+#[allow(clippy::struct_excessive_bools)] // four unrelated facts, not one state
 pub struct Op<F: Flow> {
     steps: F::State,
     keep: bool,
@@ -98,6 +101,7 @@ pub struct Op<F: Flow> {
     output: Option<F::Output>,
     pending: Pending,
     session: SessionStage,
+    expose_new_auth: bool,
     /// Commands of the flow handed out so far.
     handed_out: usize,
     lost_exchange: bool,
@@ -192,6 +196,7 @@ impl<F: Flow> Op<F> {
             output: None,
             pending: Pending::None,
             session: SessionStage::None,
+            expose_new_auth: false,
             handed_out: 0,
             lost_exchange: false,
             done: false,
@@ -207,6 +212,20 @@ impl<F: Flow> Op<F> {
     pub fn in_session(mut self, plan: &SessionPlan<'_>) -> Self {
         if self.handed_out == 0 && !self.done {
             self.session = SessionStage::Planned(OwnedStart::new(plan));
+        } else {
+            self.fail(FailureKind::Misuse, None, None);
+        }
+        self
+    }
+
+    /// **Unsafe for the secret, off unless called.** Send a new authValue that the authorization does not hide: in
+    /// the clear (a password, or [`super::Protection::AuthorizationOnly`]), or encrypted under a key anyone who saw the
+    /// exchange can make (an unsalted, unbound session over an empty authValue). Whoever sees the command then has
+    /// the new authValue. See [`SessionPlan`]. Call it before the first command.
+    #[must_use]
+    pub fn dangerously_expose_new_auth_value(mut self) -> Self {
+        if self.handed_out == 0 && !self.done {
+            self.expose_new_auth = true;
         } else {
             self.fail(FailureKind::Misuse, None, None);
         }
@@ -311,6 +330,19 @@ impl<F: Flow> Op<F> {
 
     /// What the flow's authorizations ask of its session, checked before anything is sent.
     fn check_authorizations(&self) -> Result<(), SessionError> {
+        self.check_session_form()?;
+        let cover = match &self.session {
+            SessionStage::Planned(plan) => Some(plan.cover()),
+            _ => None,
+        };
+        if !self.expose_new_auth && self.steps.exposes_new_auth(cover) {
+            return Err(SessionError::UnprotectedNewAuth);
+        }
+        Ok(())
+    }
+
+    /// Whether the authorizations and the planned session go together.
+    fn check_session_form(&self) -> Result<(), SessionError> {
         let all = || self.steps.authorizations().into_iter().flatten();
         let SessionStage::Planned(plan) = &self.session else {
             return if all().any(|a| matches!(a, Auth::Hmac { .. })) {
@@ -571,6 +603,7 @@ impl<F: Flow> Operation for Op<F> {
                     SessionStage::Open(active) => Some(active),
                     _ => None,
                 },
+                expose_new_auth: self.expose_new_auth,
             };
             match self.steps.prepare(&mut context, out) {
                 Ok(Step::Send(sent)) => {

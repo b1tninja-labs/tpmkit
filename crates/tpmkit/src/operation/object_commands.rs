@@ -129,6 +129,16 @@ fn handle_area<'a>(
     })
 }
 
+/// Whether the `userAuth` of the `TPM2B_SENSITIVE_CREATE` at the front of `parameters` (Part 2 Tables 171 and 172) has
+/// an octet other than the zeros the TPM drops. Parameters that do not read that way count as having one.
+fn sets_auth_value(parameters: &[u8]) -> bool {
+    let auth = match parameters {
+        [_, _, high, low, rest @ ..] => rest.get(..usize::from(u16::from_be_bytes([*high, *low]))),
+        _ => None,
+    };
+    auth.is_none_or(|auth| auth.iter().any(|b| *b != 0))
+}
+
 macro_rules! object_command {
     ($name:ident, $reply:ty, $authorized:literal, $secret:literal, |$response:ident, $limits:ident| $parse:block) => {
         impl $name {
@@ -157,6 +167,11 @@ macro_rules! object_command {
                     command: $secret,
                     response: false,
                 }
+            }
+
+            fn sends_new_auth_value(&self) -> bool {
+                // The commands that mark their first parameter are those that begin with TPM2B_SENSITIVE_CREATE.
+                $secret && sets_auth_value(self.command.parameters())
             }
 
             fn write_parameters(

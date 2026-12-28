@@ -290,6 +290,9 @@ pub enum SessionError {
     /// ([`HmacSession::is_bound_to`]): [`AuthTarget::BoundEntity`] for another entity or authValue, or
     /// [`AuthTarget::OtherEntity`] for the bound one.
     TargetMismatch,
+    /// A command gives an entity a new authValue that is not empty, and the operation was asked to send it where the
+    /// authorization does not hide it ([`crate::operation::SessionPlan`]). The command was not sent.
+    UnprotectedNewAuth,
 }
 
 impl From<CryptoError> for SessionError {
@@ -380,6 +383,9 @@ impl fmt::Display for SessionError {
                 f.write_str("the authorization target is not what the session is bound to")
             }
             Self::MissingName { index } => write!(f, "no Name is known for handle {index}"),
+            Self::UnprotectedNewAuth => {
+                f.write_str("the new authValue would be sent without protection")
+            }
             Self::ProtectedExchange => {
                 f.write_str("the exchange is finished through its ExpectedResponse")
             }

@@ -358,6 +358,14 @@ new authValue of `create_primary` and `create_key`, the digest of `sign`, and th
 The salt is the caller's pair. What an unsalted, unbound session protects is said at `operation::SessionPlan`
 (Part 1 19.6.14, 21.1). Policy sessions are not built. Never run against a TPM.
 
+**A new authValue (owner decision, 2026-12-27).** `create_primary` and `create_key` with a new authValue that is not
+empty are refused before anything is sent, with `SessionError::UnprotectedNewAuth`, unless it goes encrypted under a
+key the exchange does not give away: parameter encryption in a session that is salted, or bound to an entity with an
+authValue that is not empty, or that authorizes with one. So a password, `AuthorizationOnly`, and an unsalted, unbound
+session over an empty authValue are refused. `Op::dangerously_expose_new_auth_value` overrides it for one operation; an
+empty new authValue is not affected. How strong an authValue is, and whether a salt's key can be trusted, are not
+judged.
+
 ## 6. Errors, retry safety and secrets
 
 ### 6.1 Errors

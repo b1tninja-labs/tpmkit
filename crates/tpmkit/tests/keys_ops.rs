@@ -63,7 +63,8 @@ fn flow(t: &mut ScriptedTransport, one_operation: bool) -> Result<Signature, Fai
             &parent_pw,
             Auth::Password(&owner),
         )
-        .unwrap();
+        .unwrap()
+        .dangerously_expose_new_auth_value();
     let primary = drive(t, op).map_err(failed)?;
     assert_eq!(primary.kept.len(), 1);
     let parent = primary.output.key;
@@ -77,7 +78,8 @@ fn flow(t: &mut ScriptedTransport, one_operation: bool) -> Result<Signature, Fai
                 &key_pw,
                 Auth::Password(&parent_pw),
             )
-            .unwrap();
+            .unwrap()
+            .dangerously_expose_new_auth_value();
         let blob = drive(t, op).map_err(failed)?.output.blob;
         if one_operation {
             let public = blob.public();
@@ -230,6 +232,7 @@ fn create_primary_sends_the_storage_template_and_checks_the_name() {
             Auth::Password(&owner),
         )
         .unwrap()
+        .dangerously_expose_new_auth_value()
     };
     let name = name_of(&area(&storage()));
     let mut t = scripted(&[Ok(primary_reply(&storage(), &name))]);
@@ -273,7 +276,8 @@ fn create_key_gives_a_blob_that_stores_and_loads_nothing() {
             &k,
             Auth::Password(&p),
         )
-        .unwrap();
+        .unwrap()
+        .dangerously_expose_new_auth_value();
     let mut t = scripted(&[Ok(create_reply(&signing()))]);
     let done = drive(&mut t, op).unwrap();
     assert!(done.kept.is_empty() && done.cleanup.flushed.is_empty());

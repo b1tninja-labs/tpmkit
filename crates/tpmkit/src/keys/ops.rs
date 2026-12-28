@@ -12,9 +12,12 @@
 //! [`Auth::Password`]. With [`Auth::Hmac`] and [`Op::in_session`] the authValue that authorizes is not itself sent, and
 //! with [`crate::operation::Protection::Parameters`] a new key's authValue (`create_primary`, `create_key`), the digest
 //! of `sign`, the plaintext of `rsa_decrypt` and the point of `ecdh` go through the session's parameter encryption.
-//! Otherwise a new key's authValue goes out in the clear. The encryption is only as strong as the session's key: with
-//! an unsalted, unbound session over an empty authValue it protects nothing, as anyone who saw the exchange can
-//! decrypt it. See [`crate::operation::SessionPlan`].
+//!
+//! **A new key's authValue that is not empty** is sent only where it is hidden: the operations of `create_primary` and
+//! `create_key` are refused before anything is sent with a password authorization, with
+//! [`crate::operation::Protection::AuthorizationOnly`], and with an unsalted, unbound session over an empty authValue.
+//! [`Op::dangerously_expose_new_auth_value`] overrides that. See [`crate::operation::SessionPlan`] for the rest, and
+//! for what the encryption is worth: it is only as strong as the session's key and the authValue.
 
 use core::fmt;
 
@@ -79,6 +82,10 @@ macro_rules! delegate {
 
         fn sensitive_parameters(&self) -> SensitiveParameters {
             self.inner.sensitive_parameters()
+        }
+
+        fn sends_new_auth_value(&self) -> bool {
+            self.inner.sends_new_auth_value()
         }
     };
 }
@@ -273,6 +280,9 @@ impl KeyOps {
     /// Create a primary in `hierarchy` and leave it loaded. `new_auth` becomes its authValue; `hierarchy_auth`
     /// authorizes the hierarchy. No `outsideInfo` or creation PCR is sent.
     ///
+    /// A `new_auth` that is not empty needs a session that hides it, or the operation is refused when it is run
+    /// ([`crate::operation::SessionPlan`]).
+    ///
     /// # Errors
     /// [`Error::Local`]: the template, the authValue or a limit.
     pub fn create_primary<'a, C: Crypto + ?Sized>(
@@ -302,7 +312,9 @@ impl KeyOps {
         })))
     }
 
-    /// Create a key under `parent`. Nothing is loaded; keep the blob of the output.
+    /// Create a key under `parent`. Nothing is loaded; keep the blob of the output. A `new_auth` that is not empty
+    /// needs a session that hides it, or the operation is refused when it is run
+    /// ([`crate::operation::SessionPlan`]).
     ///
     /// # Errors
     /// [`Error::Local`]: `parent` is not a storage key, or the template, the authValue or a limit.

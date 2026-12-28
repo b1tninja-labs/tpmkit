@@ -46,7 +46,8 @@ fn the_hierarchy_authorization_and_the_new_auth_value_are_not_mixed() {
             &new,
             Auth::Password(&owner),
         )
-        .unwrap();
+        .unwrap()
+        .dangerously_expose_new_auth_value();
     let shown = format!("{op:?}");
     let name = name_of(&area(&storage()));
     let mut t = scripted(&[Ok(primary_reply(&storage(), &name))]);
@@ -105,7 +106,8 @@ fn a_long_passphrase_creates_and_uses_a_key_with_the_same_digest() {
             &value,
             Auth::Password(&parent_pw),
         )
-        .unwrap();
+        .unwrap()
+        .dangerously_expose_new_auth_value();
     let mut t = scripted(&[Ok(create_reply(&signing()))]);
     drive(&mut t, op).unwrap();
     let created = parts(&t.sent()[0], 1).1[4..4 + 32].to_vec();
