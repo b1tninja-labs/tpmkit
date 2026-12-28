@@ -53,7 +53,7 @@ There is no Windows (TBS) transport.
 The crates are not published (`publish = false` until decision D1 in `ROADMAP.md`). Depend on them by path or git.
 
 Every error type implements `Display` and `core::error::Error`, so `?` works into `Box<dyn Error>` (for the generic
-ones, when the transport's error is `'static`). A failed `operation::run` is a `RunError`; its `key_error` method says
+ones, when the transport's error is `'static`). A failed `operation::run` or `operation::drive` is a `RunError`; its `key_error` method says
 what the failure means without consuming it.
 
 The examples build with `cargo test`, without a TPM or a simulator:
@@ -74,9 +74,10 @@ As written, the three `tpmkit` examples use a scripted transport with no replies
 no answer; `tests/examples.rs` runs them to their end against constructed replies. Their `Crypto` is the test suite's:
 SHA-256 only, not constant time, with a counter for randomness. **Do not copy it into anything real.**
 
-Some choices are left to you because the specification does not settle them or they are a matter of policy: there are
-no defaults for how a Name is hashed, size limits, dictionary-attack protection of a key, or the session points in
-`SessionKnobs` and `ParameterKnobs`. The examples show one set.
+Some choices are yours because the specification does not settle them or they are a matter of policy. Each has a
+default: `KeyOps::default` hashes a Name without the size prefix, `Limits` types bound nothing beyond the wire,
+`KeyTemplate::new` keeps dictionary-attack protection on, and `SessionKnobs` and `ParameterKnobs` have `default`
+values. `operation::drive` runs an operation with them, and `KeyOps::sign_blob` loads a blob, signs and flushes.
 
 ## Develop
 

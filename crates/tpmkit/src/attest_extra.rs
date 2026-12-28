@@ -55,7 +55,8 @@ use crate::secret::SecretBytes;
 use crate::structs::Signature;
 use crate::utility::TimeInfo;
 
-/// Every bound this module needs. No `Default`: the specification gives implementation constants for these.
+/// Every bound this module needs. The specification gives implementation constants for these, so `Default` bounds
+/// nothing beyond the wire ([`ExtraAttestLimits::unbounded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtraAttestLimits {
     /// The bounds shared with [`crate::attest`]; `command.digest_size` bounds every `TPM2B_DIGEST` here.
@@ -66,6 +67,13 @@ pub struct ExtraAttestLimits {
     pub max_buffer: Limit,
     /// The number of command codes in a `TPML_CC` (`MAX_CAP_CC`, Table 105).
     pub command_codes: Limit,
+}
+
+/// [`ExtraAttestLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for ExtraAttestLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl ExtraAttestLimits {

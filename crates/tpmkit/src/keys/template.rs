@@ -37,8 +37,8 @@ use crate::structs::{
 /// mode; the choice of AES and of 128 bits is this library's.
 pub const STORAGE_SYMMETRIC_KEY_BITS: u16 = 128;
 
-/// Whether a wrong authValue counts toward the TPM's dictionary-attack lockout (`TPMA_OBJECT.noDA`). There is no
-/// default: the counter and the lockout are shared by the whole TPM.
+/// Whether a wrong authValue counts toward the TPM's dictionary-attack lockout (`TPMA_OBJECT.noDA`). The counter
+/// and the lockout are shared by the whole TPM, so there is no `Default`; [`KeyTemplate::new`] takes `Protected`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoDa {
     /// `noDA` SET: failures do not count, and the key stays usable while the TPM is in lockout.
@@ -185,8 +185,11 @@ impl fmt::Display for TemplateError {
 
 impl core::error::Error for TemplateError {}
 
-/// A key to be created. It has no `Default` and no constructor that fills anything in: every field is the caller's
-/// choice.
+/// A key to be created. There is no `Default`, since the use of a key is never assumed.
+///
+/// [`KeyTemplate::new`] and the constructors below it choose `nameAlg` SHA-256, [`NoDa::Protected`] (wrong authValues
+/// count toward the TPM-wide lockout), [`UserAuth::AuthValueOrPolicy`] and no policy. Change a field to choose
+/// otherwise. The named constructors are on NIST P-256, and sign with ECDSA over SHA-256.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyTemplate {
     /// Algorithm, size or curve, use and scheme.
@@ -202,6 +205,44 @@ pub struct KeyTemplate {
 }
 
 impl KeyTemplate {
+    /// `key` with the choices said at [`KeyTemplate`].
+    #[must_use]
+    pub const fn new(key: TemplateKey) -> Self {
+        Self {
+            key,
+            name_alg: Alg::SHA256,
+            no_da: NoDa::Protected,
+            user_auth: UserAuth::AuthValueOrPolicy,
+            auth_policy: Vec::new(),
+        }
+    }
+
+    /// A storage (parent) key.
+    #[must_use]
+    pub const fn storage() -> Self {
+        Self::new(TemplateKey::EccStorage {
+            curve: EccCurve::NIST_P256,
+        })
+    }
+
+    /// A signing key.
+    #[must_use]
+    pub const fn signing() -> Self {
+        Self::new(TemplateKey::EccSign {
+            curve: EccCurve::NIST_P256,
+            scheme: EccScheme::Ecdsa { hash: Alg::SHA256 },
+        })
+    }
+
+    /// An attestation key, for quotes and certifications.
+    #[must_use]
+    pub const fn attest() -> Self {
+        Self::new(TemplateKey::EccAttest {
+            curve: EccCurve::NIST_P256,
+            scheme: EccScheme::Ecdsa { hash: Alg::SHA256 },
+        })
+    }
+
     /// The public template, with an empty `unique` and, for RSA, the default exponent (zero).
     ///
     /// # Errors

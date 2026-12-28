@@ -193,9 +193,10 @@ object attributes, authPolicy, parameters, unique). Design rules:
   31, P1 §19.2), `restricted` CLEAR for general signing or decryption. `sign` for a signing key, `decrypt` for a
   key-agreement or decryption key (P2 Table 31). A key that is both requires
   `restricted` CLEAR and scheme NULL (01.59 P2; re-checked for RSA, not for ECC). Default to separate keys.
-- `noDA` is **an explicit field with no default** (P2 Table 31: SET means the key is not subject to dictionary-attack
+- `noDA` is **an explicit field** (P2 Table 31: SET means the key is not subject to dictionary-attack
   protection). Whether a wrong authorization counts against the TPM-wide lockout is a decision the caller must make and
-  see (P1 §19.8; section 6 and 8.3).
+  see (P1 §19.8; section 6 and 8.3). `KeyTemplate::new` and the named constructors set `NoDa::Protected`
+  (2026-12-27), the choice that keeps the protection; `NoDa::Exempt` is never chosen for a caller.
 - The template names the scheme and hash the key will sign or decrypt with where the key type fixes one (P3 §20.2:
   a key with scheme NULL takes it per call; otherwise the call's scheme must equal the key's or be NULL, else
   `TPM_RC_SCHEME`). The set of scheme and curve identifiers is the registry's (rung 1 row, algorithm constants).
@@ -518,7 +519,7 @@ What TCG text says (all P1, read in 01.38 and unchanged in 01.59 apart from sect
   also rise by one at startup after a non-orderly shutdown (errata 1.8 2.2), and lockout authorization has its own lockout.
 - **Consequence:** if a user-typed secret were passed straight to the TPM as a DA-protected authValue, wrong guesses
   would count against, and could lock out, **everything else on that TPM that uses a DA-protected value**. An application
-  must not make that choice by accident, so `noDA` has no default (4.2) and `AuthFailed::counted` is surfaced (6.1).
+  must not make that choice by accident, so it is a field of the template (4.2) and `AuthFailed::counted` is surfaced (6.1).
 - **The TPM has a per-entity alternative:** an NV *PIN Fail* index holds a `pinCount` and `pinLimit`; an entity whose policy
   has `TPM2_PolicySecret` pointing at that index is authorized with the index's authValue; a wrong value increments
   `pinCount` and a right one resets it; when `pinCount` reaches `pinLimit` the authValue is locked out; this "is not

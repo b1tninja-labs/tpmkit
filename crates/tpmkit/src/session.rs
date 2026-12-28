@@ -63,8 +63,9 @@
 //!
 //! # Knobs, no default
 //!
-//! [`SessionKnobs`] and [`ParameterKnobs`] hold the points the sources leave open or optional. A caller states each; the
-//! crate has no `Default`. Whether the TPM agrees is for a real TPM to show.
+//! [`SessionKnobs`] and [`ParameterKnobs`] hold the points the sources leave open or optional. Each has a `Default`
+//! ([`SessionKnobs::default`], [`ParameterKnobs::default`]) for a caller to change; it is this library's choice, not a
+//! finding. Whether the TPM agrees is for a real TPM to show.
 //!
 //! - [`AuthTrim`] for the `authValue_bind` inside the session-key KDF. The text strips trailing zeros "in an authorization
 //!   computation" (19.6.5 NOTE 2) but equation (18) does not say it for the KDF (`docs/design/tpm-keys.md` Q4). The
@@ -566,13 +567,25 @@ pub enum EmptyKeyHmac {
     Omit,
 }
 
-/// The open points, each stated by the caller. No `Default`.
+/// The open points of a session, the caller's to change.
+///
+/// `Default` is [`AuthTrim::Strip`] for the bind authValue, as Part 1 19.6.5 NOTE 2 says "always" for the
+/// authorization computation, and [`EmptyKeyHmac::Compute`], which sends an HMAC even under an empty key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionKnobs {
     /// Trailing zeros of `authValue_bind` in the session-key KDF.
     pub kdf_bind_auth: AuthTrim,
     /// The empty-key option of 19.6.15.
     pub empty_key_hmac: EmptyKeyHmac,
+}
+
+impl Default for SessionKnobs {
+    fn default() -> Self {
+        Self {
+            kdf_bind_auth: AuthTrim::Strip,
+            empty_key_hmac: EmptyKeyHmac::Compute,
+        }
+    }
 }
 
 /// Which hash the XOR mask's KDFa runs on. Part 1 21.2 says the session's; the XOR `TPMT_SYM_DEF` carries one too
@@ -585,7 +598,7 @@ pub enum XorHash {
     SymmetricSelector,
 }
 
-/// The open points of parameter encryption, each stated by the caller. No `Default`.
+/// The open points of parameter encryption, the caller's to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParameterKnobs {
     /// Trailing zeros of the `authValue` inside `sessionValue` (Part 1 21.1).
@@ -594,6 +607,17 @@ pub struct ParameterKnobs {
     pub xor_hash: XorHash,
     /// The CFB segment size; pass [`crate::crypto::CFB_SEGMENT_FULL_BLOCK`].
     pub cfb_segment_bits: u16,
+}
+
+/// [`AuthTrim::Strip`], the session's hash for the XOR mask (Part 1 21.2) and full-block CFB.
+impl Default for ParameterKnobs {
+    fn default() -> Self {
+        Self {
+            session_value_auth: AuthTrim::Strip,
+            xor_hash: XorHash::SessionHash,
+            cfb_segment_bits: crate::crypto::CFB_SEGMENT_FULL_BLOCK,
+        }
+    }
 }
 
 /// The `symmetric` parameter of `TPM2_StartAuthSession` (`TPMT_SYM_DEF`, Part 2 Tables 137, 138 and 140): what the

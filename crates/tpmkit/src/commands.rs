@@ -24,7 +24,7 @@
 //!   `UINT32`). Every other capability is carried as the opaque list bytes.
 //!
 //! What this module does **not** decide. Every size and count bound is supplied by the caller in [`CommandLimits`]
-//! (there is no `Default`); `PCR_SELECT_MIN`, `PCR_SELECT_MAX`, `HASH_COUNT` and `MAX_CAP_BUFFER` are implementation
+//! (its `Default` bounds nothing beyond the wire); `PCR_SELECT_MIN`, `PCR_SELECT_MAX`, `HASH_COUNT` and `MAX_CAP_BUFFER` are implementation
 //! constants the specification does not give (`docs/notes/read-part2-marshalling.md` 1.9). The lower bound of a
 //! `TPML_DIGEST` binds inputs only, so a response with fewer than two digests is accepted.
 //!
@@ -334,8 +334,8 @@ impl core::error::Error for TpmError {}
 // Limits and errors of the command layer
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Every bound the commands in this module need, supplied by the caller. No `Default`: the specification gives none of
-/// these numbers.
+/// Every bound the commands in this module need, supplied by the caller. The specification gives none of these numbers,
+/// so `Default` bounds nothing beyond the wire ([`CommandLimits::unbounded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandLimits {
     /// Framing bounds (header, parameters, authorization area).
@@ -350,6 +350,13 @@ pub struct CommandLimits {
     pub digest_size: Limit,
     /// Number of elements of a capability list in a response.
     pub list: Limit,
+}
+
+/// [`CommandLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for CommandLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl CommandLimits {

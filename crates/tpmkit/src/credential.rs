@@ -53,7 +53,7 @@ use crate::object::{ObjectError, ObjectHandle, ObjectLimits};
 use crate::secret::SecretBytes;
 use crate::structs::{StructError, SymDefObject, read_tpm2b_private, write_tpm2b_private};
 
-/// Every bound the commands of this module need, supplied by the caller. There is no `Default`.
+/// Every bound the commands of this module need, supplied by the caller. `Default` is [`CredentialLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CredentialLimits {
     /// The bounds shared with [`crate::object`]. Used here: `command.framing`; `data` (the inner wrapper's key, a
@@ -64,6 +64,13 @@ pub struct CredentialLimits {
     pub id_object: Limit,
     /// The size field of a `TPM2B_ENCRYPTED_SECRET`.
     pub encrypted_secret: Limit,
+}
+
+/// [`CredentialLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for CredentialLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl CredentialLimits {

@@ -66,13 +66,31 @@ use crate::object::Hierarchy;
 use crate::operate::hash_digest_size;
 use crate::secret::SecretBytes;
 
-/// Every bound these commands need, supplied by the caller. No `Default`.
+/// Every bound these commands need, supplied by the caller. `Default` is [`HierarchyLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HierarchyLimits {
     /// Framing bounds; `digest_size` bounds `authPolicy`.
     pub command: CommandLimits,
     /// The size of `newAuth`. The TPM's bound is the digest size of its context integrity hash (Part 3 24.8).
     pub auth: Limit,
+}
+
+/// [`HierarchyLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for HierarchyLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
+}
+
+impl HierarchyLimits {
+    /// Every bound set to the widest the wire can express: nothing is bounded here beyond that.
+    #[must_use]
+    pub const fn unbounded() -> Self {
+        Self {
+            command: CommandLimits::unbounded(),
+            auth: Limit::at_most(u16::MAX as usize),
+        }
+    }
 }
 
 /// An entity with its own authValue and policy: `authHandle` of `HierarchyChangeAuth` (`TPMI_RH_HIERARCHY_AUTH`,

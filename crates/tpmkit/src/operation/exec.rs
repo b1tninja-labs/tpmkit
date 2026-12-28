@@ -127,6 +127,17 @@ pub enum Auth<'a> {
     },
 }
 
+impl<'a> Auth<'a> {
+    /// [`Auth::Hmac`] for an entity the session is not bound to, as with every [`super::SessionPlan::encrypted`].
+    #[must_use]
+    pub const fn hmac(auth_value: &'a AuthValue) -> Self {
+        Self::Hmac {
+            auth_value,
+            target: AuthTarget::OtherEntity,
+        }
+    }
+}
+
 /// What the ledger and the reply checks need to know about a command that was made.
 #[derive(Debug, Clone, Copy)]
 pub struct Sent {

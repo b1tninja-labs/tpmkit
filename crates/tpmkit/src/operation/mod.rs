@@ -12,7 +12,7 @@
 //! This part of the design is built: password authorization, up to two HMAC sessions that authorize
 //! ([`Op::in_session`], with parameter encryption, and [`Op::in_second_session`]), one HMAC session that only encrypts
 //! ([`Op::with_encryption_session`]) and one policy session ([`Op::in_policy_session`], with its assertions), in [`Single`], [`Authorized`],
-//! [`WithLoadedKey`] and [`Guarded`], with the commands of [`crate::object`] and, for signing, decryption and key
+//! [`WithLoadedKey`] (or [`LoadAndUse`]) and [`Guarded`], with the commands of [`crate::object`] and, for signing, decryption and key
 //! agreement, of [`crate::operate`], and `TPM2_Quote` and `TPM2_Certify` of [`crate::attest`]. The operations of the key
 //! layer are made by [`crate::keys::KeyOps`].
 //!
@@ -56,9 +56,9 @@ use core::convert::Infallible;
 use core::fmt;
 
 pub use attest_commands::{CertifyKey, QuoteRegisters, SignedAttestation};
-pub use drive::{Buffers, RunError, run};
+pub use drive::{BUFFER_SIZE, Buffers, RunError, drive, run};
 pub use exec::{Auth, CommandHandle, OperationCommand, SensitiveParameters};
-pub use flows::{Authorized, KeepLoaded, LoadedObject, Single, WithLoadedKey};
+pub use flows::{Authorized, KeepLoaded, LoadAndUse, LoadedObject, Single, WithLoadedKey};
 pub use gate::{
     AttemptGate, CounterRead, DefineGate, GateCounters, GateDefinition, GateError, GateReport,
     GatedUse, ReadGateCounters, UndefineGate,
@@ -82,7 +82,7 @@ use crate::keys::{Cause, Error, StoredError};
 use crate::marshal::MarshalError;
 use crate::session::{SessionError, SessionKnobs};
 
-/// Everything an operation borrows from the caller for one step. There is no `Default`.
+/// Everything an operation borrows from the caller for one step. [`Env::new`] takes the defaults.
 pub struct Env<'e> {
     /// The caller's cryptography. The password forms built here do not call it, except for a Name check.
     pub crypto: &'e mut dyn Crypto,
@@ -90,6 +90,19 @@ pub struct Env<'e> {
     pub limits: &'e CommandLimits,
     /// The choices the specification or the design leaves open.
     pub knobs: OperationKnobs,
+}
+
+impl<'e> Env<'e> {
+    /// `crypto` with the default bounds ([`CommandLimits::unbounded`]) and [`OperationKnobs::default`].
+    #[must_use]
+    pub fn new(crypto: &'e mut dyn Crypto) -> Self {
+        const LIMITS: CommandLimits = CommandLimits::unbounded();
+        Self {
+            crypto,
+            limits: &LIMITS,
+            knobs: OperationKnobs::default(),
+        }
+    }
 }
 
 impl fmt::Debug for Env<'_> {
@@ -101,13 +114,25 @@ impl fmt::Debug for Env<'_> {
     }
 }
 
-/// The open choices an operation needs. There is no `Default`.
+/// The open choices an operation needs. An operation without a session does not read `session`.
+///
+/// `Default` is [`SessionKnobs::default`] and [`AfterLost::FlushKnown`], so that a lost exchange does not leave a
+/// known resource loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperationKnobs {
     /// Session choices, read when an operation has a session.
     pub session: SessionKnobs,
     /// Open decision O1 of the design.
     pub after_lost_exchange: AfterLost,
+}
+
+impl Default for OperationKnobs {
+    fn default() -> Self {
+        Self {
+            session: SessionKnobs::default(),
+            after_lost_exchange: AfterLost::FlushKnown,
+        }
+    }
 }
 
 /// What to do about loaded resources after an exchange was lost. A stream transport may hand the late reply to the

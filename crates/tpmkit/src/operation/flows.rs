@@ -64,6 +64,41 @@ pub struct WithLoadedKey<'a, L, F> {
     pub then_auths: &'a [Auth<'a>],
 }
 
+/// [`WithLoadedKey`] for a use with one authorized handle, holding the authorization itself.
+#[derive(Debug)]
+pub struct LoadAndUse<'a, L, F> {
+    /// The command that loads the key.
+    pub load: L,
+    /// The authorization of the parent.
+    pub parent_auth: Auth<'a>,
+    /// Makes the command that uses the key.
+    pub then: F,
+    /// The authorization of that command.
+    pub auth: Auth<'a>,
+}
+
+impl<'a, L, F, U> Flow for LoadAndUse<'a, L, F>
+where
+    L: OperationCommand,
+    L::Reply: LoadedObject,
+    F: FnOnce(TransientHandle, &Name) -> Result<U, Cause>,
+    U: OperationCommand,
+{
+    type Output = U::Reply;
+    type State = WithLoadedKeyState<'a, L, F, U>;
+
+    fn into_parts(self) -> (Self::State, bool) {
+        let state = WithLoadedKeyState {
+            load: self.load,
+            parent_auth: self.parent_auth,
+            expect_name: None,
+            then_auths: Given::One(self.auth),
+            stage: Stage::Load(self.then),
+        };
+        (state, false)
+    }
+}
+
 /// Run `F` and, if it succeeds, leave what it loaded in the TPM, listed in [`super::Completed::kept`]. A failure
 /// flushes as without it.
 #[derive(Debug)]
@@ -200,7 +235,7 @@ where
             load: self.load,
             parent_auth: self.parent_auth,
             expect_name: self.expect_name,
-            then_auths: self.then_auths,
+            then_auths: Given::Slice(self.then_auths),
             stage: Stage::Load(self.then),
         };
         (state, false)
@@ -212,7 +247,7 @@ pub struct WithLoadedKeyState<'a, L, F, U: OperationCommand> {
     load: L,
     parent_auth: Auth<'a>,
     expect_name: Option<Name>,
-    then_auths: &'a [Auth<'a>],
+    then_auths: Given<'a>,
     stage: Stage<F, U>,
 }
 
@@ -238,7 +273,10 @@ where
     type Output = U::Reply;
 
     fn authorizations(&self) -> [&[Auth<'_>]; 2] {
-        [core::slice::from_ref(&self.parent_auth), self.then_auths]
+        [
+            core::slice::from_ref(&self.parent_auth),
+            self.then_auths.get(),
+        ]
     }
 
     /// Only the load is made yet. The command `then` makes is asked about when it is.
@@ -254,7 +292,7 @@ where
     fn uses_policy(&self) -> bool {
         match self.stage {
             Stage::Load(_) => by_policy(&[self.parent_auth]),
-            Stage::Loaded(..) => by_policy(self.then_auths),
+            Stage::Loaded(..) => by_policy(self.then_auths.get()),
             Stage::Use(_) | Stage::Finished(_) | Stage::Over => false,
         }
     }
@@ -267,7 +305,7 @@ where
         match core::mem::replace(&mut self.stage, Stage::Over) {
             Stage::Load(then) => {
                 self.stage = Stage::Load(then);
-                let last = self.then_auths.is_empty();
+                let last = self.then_auths.get().is_empty();
                 exec(&self.load, &[self.parent_auth], last, None, context, out)
                     .map(Step::Send)
                     .map_err(|kind| (Some(self.load.code()), kind))
@@ -275,7 +313,7 @@ where
             Stage::Loaded(then, handle, name) => {
                 let command = then(handle, &name).map_err(|c| (None, FailureKind::Command(c)))?;
                 let loaded = Some((Handle(handle.raw()), &name));
-                let sent = exec(&command, self.then_auths, true, loaded, context, out)
+                let sent = exec(&command, self.then_auths.get(), true, loaded, context, out)
                     .map_err(|kind| (Some(command.code()), kind))?;
                 self.stage = Stage::Use(command);
                 Ok(Step::Send(sent))

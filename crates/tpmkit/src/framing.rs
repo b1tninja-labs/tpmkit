@@ -17,7 +17,7 @@
 //!   code, and nothing else.
 //!
 //! What this module does **not** decide. The crate chooses no maximum: every size and count is a [`Limit`] the caller
-//! puts in [`FramingLimits`], and there is no `Default`. One bound of the specification is enforced whatever the limits
+//! puts in [`FramingLimits`], whose `Default` bounds nothing beyond the wire. One bound of the specification is enforced whatever the limits
 //! say: an authorization area, present with the sessions tag, holds one to three session structures (Part 1 18.1; a
 //! command's `authorizationSize` is then at least 9). The bound of seven handles is not enforced here; it is in the
 //! handle count the caller passes. The number of handles is given by the command code (Part 1 18.1),
@@ -103,8 +103,8 @@ impl SessionsTag {
     }
 }
 
-/// Every size and count bound of the framing, supplied by the caller. The crate has no default and no built-in
-/// maximum.
+/// Every size and count bound of the framing, supplied by the caller. The crate has no built-in maximum: `Default`
+/// is [`FramingLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FramingLimits {
     /// The whole command or response, in octets (`commandSize` / `responseSize`).
@@ -122,9 +122,16 @@ pub struct FramingLimits {
     pub hmac: Limit,
 }
 
+/// [`FramingLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for FramingLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
+}
+
 impl FramingLimits {
     /// Every bound set to the widest the wire can express, for a caller that has decided to bound nothing here. This
-    /// is the caller's choice made explicit, not a default of the crate.
+    /// is also the `Default`.
     #[must_use]
     pub const fn unbounded() -> Self {
         Self {

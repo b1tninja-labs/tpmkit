@@ -71,7 +71,7 @@ use crate::object::Provision;
 use crate::secret::SecretBytes;
 use crate::structs::{StructError, StructLimits, read_tpm2b_digest, write_tpm2b_digest};
 
-/// Every bound the NV commands need, supplied by the caller. There is no `Default`.
+/// Every bound the NV commands need, supplied by the caller. `Default` is [`NvLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NvLimits {
     /// Framing bounds.
@@ -84,6 +84,13 @@ pub struct NvLimits {
     pub index_size: Limit,
     /// A `TPM2B_MAX_NV_BUFFER` (`MAX_NV_BUFFER_SIZE`, Part 2 Table 87), and the `size` of `NV_Read`.
     pub buffer: Limit,
+}
+
+/// [`NvLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for NvLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl NvLimits {

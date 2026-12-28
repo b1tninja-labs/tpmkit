@@ -56,7 +56,7 @@ avoid the card words the `no_card_words` row forbids, so a session is referred t
 ## 2. The operation interface
 
 ```rust
-/// Everything an operation borrows from the caller for one step. No `Default`.
+/// Everything an operation borrows from the caller for one step. `Env::new` takes the defaults.
 pub struct Env<'e> {
     pub crypto: &'e mut dyn Crypto,
     pub limits: &'e CommandLimits,
@@ -438,6 +438,8 @@ The loop is: `next_command`; `exchange`; on `Ok(n)` with `n <= response.len()` c
 authValue and a decrypt reply holds plaintext (`tpm-keys.md` 6.2); `secret::wipe` becomes `pub(crate)` for this. A
 buffer too small for the reply is a lost exchange: a real device has already consumed its response (`transport.rs`).
 If a flush succeeds after a failure, the failure reported is still the first one.
+
+`drive(transport, crypto, operation)` is `run` with `Env::new` and two buffers of `BUFFER_SIZE` octets of its own.
 
 ## 8. Tests that would fail on regression
 
