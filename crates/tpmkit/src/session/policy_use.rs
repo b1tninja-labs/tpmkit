@@ -14,7 +14,8 @@
 //! - The use is made with `continueSession` CLEAR. A policy session that is kept open has its policy data reset when
 //!   the nonce rolls, so this module offers no second use.
 //! - A trial session cannot authorize (Part 3 11.1).
-//! - Parameter encryption and audit through a policy session are not built.
+//! - Parameter encryption and audit through a policy session are not built. A second, HMAC, session encrypts beside it
+//!   (`crate::operation::Op::with_encryption_session`).
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -228,6 +229,20 @@ impl PolicyAuthSession {
         usage: PolicyUse<'_>,
         nonce_len: usize,
     ) -> Result<PolicyAuthorization, SessionError> {
+        self.authorize_beside(crypto, command, usage, nonce_len, &[])
+    }
+
+    /// [`Self::authorize`] as the first authorization of a command that another session encrypts:
+    /// `encryption_nonce_tpm` is that session's `nonceTPM`, which this HMAC takes in (Part 1 19.6.5; Part 4
+    /// `ComputeCommandHMAC`). Empty when there is none. `command.parameters` are the ones on the wire.
+    pub(crate) fn authorize_beside<C: Crypto + ?Sized>(
+        &mut self,
+        crypto: &mut C,
+        command: &CommandParts<'_>,
+        usage: PolicyUse<'_>,
+        nonce_len: usize,
+        encryption_nonce_tpm: &[u8],
+    ) -> Result<PolicyAuthorization, SessionError> {
         match self.state {
             SessionState::Ready => {}
             SessionState::Awaiting => return Err(SessionError::ExchangePending),
@@ -279,7 +294,13 @@ impl PolicyAuthSession {
                     crypto,
                     self.alg,
                     key.expose(),
-                    &[cp.as_bytes(), &nonce, &self.nonce_tpm, &[0]],
+                    &[
+                        cp.as_bytes(),
+                        &nonce,
+                        &self.nonce_tpm,
+                        encryption_nonce_tpm,
+                        &[0],
+                    ],
                 )?
                 .as_bytes()
                 .to_vec()

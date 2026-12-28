@@ -16,6 +16,7 @@ use tpmkit::commands::CommandLimits;
 use tpmkit::constants::{Alg, CommandCode, EccCurve, SessionType};
 use tpmkit::crypto::CFB_SEGMENT_FULL_BLOCK;
 use tpmkit::handles::{Handle, Name, NvIndexHandle, PersistentHandle, PublicAreaInput};
+use tpmkit::keys::Cause;
 use tpmkit::marshal::Limit;
 use tpmkit::object::Provision;
 use tpmkit::operate::{HashCheckTicket, OperateLimits, SignRequest, SignScheme};
@@ -346,6 +347,69 @@ fn a_salted_encrypting_session_hides_the_gates_auth_value() {
     assert_eq!(m.auth_of(INDEX), GATE_AUTH);
     assert!(!contains(&m.sent, GATE_AUTH) && !contains(&m.sent, OWNER_AUTH));
     assert_eq!(m.loaded(), (vec![], vec![]));
+}
+
+/// Beside an HMAC session that only authorizes, a separate salted encryption session hides the gate's authValue.
+/// Unsalted and unbound it has no key, and the definition is refused unsent.
+#[test]
+fn a_separate_encryption_session_hides_the_gates_auth_value_only_when_salted() {
+    let encrypted = encrypted_salt(SALT);
+    for salted in [true, false] {
+        let mut m = model(CounterRead::Hierarchy);
+        let encryption = SessionPlan {
+            start: StartParameters {
+                salt: if salted {
+                    Salt::Supplied {
+                        key: Handle(SALT_KEY),
+                        salt: SALT,
+                        encrypted: &encrypted,
+                    }
+                } else {
+                    Salt::None
+                },
+                ..start(SessionType::HMAC)
+            },
+            nonce_len: 32,
+            protection: Protection::Parameters {
+                symmetric: SessionSymmetric::Xor { hash: Alg::SHA256 },
+                knobs: ParameterKnobs {
+                    session_value_auth: AuthTrim::Strip,
+                    xor_hash: XorHash::SessionHash,
+                    cfb_segment_bits: CFB_SEGMENT_FULL_BLOCK,
+                },
+            },
+        };
+        let owner = AuthValue::from_raw(OWNER_AUTH);
+        let gate_auth = AuthValue::from_raw(GATE_AUTH);
+        let flow = DefineGate::new(
+            &TestCrypto::new(),
+            &definition(CounterRead::Hierarchy),
+            &gate_auth,
+            Auth::Hmac {
+                auth_value: &owner,
+                target: AuthTarget::OtherEntity,
+            },
+        )
+        .unwrap();
+        let mut op = Op::new(flow)
+            .in_session(&hmac_plan())
+            .with_encryption_session(&encryption);
+        let result = drive(&mut m, &mut op);
+        if salted {
+            result.unwrap();
+            assert_eq!(m.codes(), [START, START, DEFINE, WRITE, READ_PUBLIC, FLUSH]);
+            assert_eq!(m.auth_of(INDEX), GATE_AUTH);
+            assert!(!contains(&m.sent, GATE_AUTH) && !contains(&m.sent, OWNER_AUTH));
+        } else {
+            let failed = result.unwrap_err().failure;
+            assert_eq!(
+                failed.kind,
+                FailureKind::Command(Cause::Session(SessionError::UnprotectedNewAuth))
+            );
+            assert_eq!(m.codes(), []);
+        }
+        assert_eq!(m.loaded(), (vec![], vec![]));
+    }
 }
 
 #[test]

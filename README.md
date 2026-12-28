@@ -28,9 +28,12 @@ There is no Windows (TBS) transport.
   `operation::run` to drive it over a `Transport`. It flushes what it loaded when it fails, and resends nothing.
 * **Key layer** (`keys`): create primary and child keys, load, persist, evict, open, sign a digest, RSA decrypt, ECDH,
   quote and certify, with key templates, stored blobs and locators, and a Name check on the keys it returns.
-* **Authorization:** passwords; one HMAC session per operation, optionally with XOR or AES-CFB parameter encryption;
-  one policy session per operation. A new authValue that is not empty is not sent unprotected unless you ask through
-  `operation::dangerous`.
+* **Authorization:** passwords; up to two HMAC sessions that authorize per operation and one that only encrypts, with
+  XOR or AES-CFB parameter encryption (by the first authorizing session or the separate one); one policy session per
+  operation. A new authValue that is not empty is not sent unprotected unless you ask through `operation::dangerous`.
+* **Attempt-limited gate** (`operation::DefineGate`, `GatedUse`): a failure-count NV Index and the key policy that
+  asks for its authValue, so that wrong values are counted per key. Whoever holds the hierarchy that defined the Index
+  holds the gate. Tested against a scripted model only.
 * **Verification:** client-side checks of quotes and certifications (`attest::check_quote`, `attest::check_certify`)
   and client-side policy digests.
 
@@ -40,8 +43,8 @@ There is no Windows (TBS) transport.
   random) over a library you trust.
 * **No asymmetric cryptography.** Signature verification is yours. So is producing the salt of a salted session
   (RSA-OAEP or ECDH).
-* A session is not carried from one operation to the next, and there is no separate encryption session. A command with
-  two authorizations takes two passwords in an operation. Parameter encryption through a policy session is not built.
+* A session is not carried from one operation to the next. A policy session does not itself encrypt parameters: add a
+  separate encryption session (`Op::with_encryption_session`) beside it.
 * Audit sessions are not built.
 * Wiping of secrets is best effort, and a password authorization travels in the clear.
 

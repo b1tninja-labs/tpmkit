@@ -33,7 +33,7 @@ use core::fmt;
 use super::exec::{Auth, CommandHandle, Context, OperationCommand, SensitiveParameters, exec};
 use super::op::{Flow, Step, Steps};
 use super::policy::PolicyAssertion;
-use super::session::Cover;
+use super::session::Covers;
 use super::{CleanupReport, Completed, Env, Failure, FailureKind, Next, Operation, Resource};
 use crate::auth::AuthValue;
 use crate::commands::{CommandLimits, Position, ResponseError, TpmError};
@@ -599,13 +599,8 @@ impl Steps for DefineGate<'_> {
         [core::slice::from_ref(&self.hierarchy), &[]]
     }
 
-    fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
-        match self.hierarchy {
-            Auth::Password(_) | Auth::Policy { .. } => true,
-            Auth::Hmac { auth_value, .. } => {
-                !cover.is_some_and(|c| c.conceals(&self.define, auth_value))
-            }
-        }
+    fn exposes_new_auth(&self, covers: Covers) -> bool {
+        !covers.conceals(&self.define, core::slice::from_ref(&self.hierarchy))
     }
 
     fn prepare(

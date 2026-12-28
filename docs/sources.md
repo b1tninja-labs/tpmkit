@@ -353,7 +353,21 @@ errata 1.8 not searched again for this.
 - Part 1 31.1 says a restricted signing key gets `TPM_RC_SCHEME` unless `inScheme` is NULL; Part 3 18.1 allows the key's
   own scheme. The library sends what the caller says and refuses only a different scheme. Not settled here.
 - Part 1 18.6: an HMAC or policy session occurs only once in an authorization area, so two HMAC authorizations take two
-  sessions, which operations do not have.
+  sessions (`Op::in_second_session`).
+
+## A separate encryption session and two authorizing sessions (read 2026-12-27, Rev 01.59)
+
+For `crates/tpmkit/src/operation/`, from `tcg_read` of `tpm2-r159-part1` and `-part4-code` (the collection marks 01.59
+superseded; it is the D2 baseline).
+
+- Part 1 21.1: `sessionValue` is `sessionKey || authValue` for a session that also authorizes, the binding ignored, and
+  `sessionKey` alone otherwise. NOTE 1: a policy session used for encryption takes the authValue even without
+  `TPM2_PolicyAuthValue`. `encrypt` and `decrypt` are each SET in one session of a command.
+- Part 4 6.4.4.16 `ParseSessionBuffer`: a password session takes no `decrypt` or `encrypt`; a session that authorizes
+  nothing must have `decrypt`, `encrypt` or `audit`, and its HMAC leaves the authValue out; decryption is done after
+  every session is checked, with the authValue of the associated handle if the session has one.
+- Part 4 6.4.4.9 `ComputeCommandHMAC`: the first session, when it authorizes, takes in the `nonceTPM` of the decrypt
+  session and of an encrypt session that is another one, policy session or HMAC session alike.
 
 ## Unsalted sessions and what parameter encryption is worth (read 2026-12-25, Rev 01.59)
 
@@ -365,7 +379,7 @@ For `crates/tpmkit/src/operation/session.rs`, from `tcg_read` and the text extra
 - Part 1 19.6.11 (equations (23), (24)): a salted session. 19.6.14: a low-entropy authValue in an unsalted session can
   be searched off line by whoever saw a command and its successful response; also for a bound session without salt;
   salting, or a high-entropy bind authValue, raises the cost. 19.6.15: no HMAC under an empty key.
-- Part 1 19.6.3.4: the extra `nonceTPM` of separate encryption sessions (none is used by the operations).
+- Part 1 19.6.3.4: the extra `nonceTPM` of separate encryption sessions (the operations use one, see below).
 - Part 1 21.1: only the data of a sized first parameter is encrypted, never its size; `sessionValue` is `sessionKey ||
   authValue` for a session that also authorizes; encryption before `cpHash` and `rpHash`; the methods are malleable and
   the HMAC is what catches a change.

@@ -12,10 +12,12 @@
 //! [`Auth::Password`]. With [`Auth::Hmac`] and [`Op::in_session`] the authValue that authorizes is not itself sent, and
 //! with [`crate::operation::Protection::Parameters`] a new key's authValue (`create_primary`, `create_key`), the digest
 //! of `sign`, the plaintext of `rsa_decrypt` and the point of `ecdh` go through the session's parameter encryption.
+//! Under a policy session they go through that of [`Op::with_encryption_session`].
 //!
 //! **A new key's authValue that is not empty** is sent only where it is hidden: the operations of `create_primary` and
 //! `create_key` are refused before anything is sent with a password authorization, with
-//! [`crate::operation::Protection::AuthorizationOnly`], and with an unsalted, unbound session over an empty authValue.
+//! [`crate::operation::Protection::AuthorizationOnly`], with an unsalted, unbound session over an empty authValue, and
+//! under a policy session with no salted or bound encryption session beside it.
 //! [`crate::operation::dangerous::cleartext_auth`] overrides that. See [`crate::operation::SessionPlan`] for the rest, and
 //! for what the encryption is worth: it is only as strong as the session's key and the authValue.
 

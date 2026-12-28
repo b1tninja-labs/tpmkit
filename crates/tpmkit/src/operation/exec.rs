@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use super::FailureKind;
 use super::policy::Running;
-use super::session::{Active, Request};
+use super::session::{Request, Sessions};
 use crate::auth::{AuthValue, PasswordAuthorization};
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
@@ -16,7 +16,9 @@ use crate::marshal::MarshalError;
 use crate::object::ObjectError;
 use crate::secret::SecretBytes;
 use crate::secret::wipe;
-use crate::session::{AuthTarget, CommandParts, MAX_CPHASH_NAMES, SessionError};
+use crate::session::{
+    AuthTarget, CommandParts, IssuedAuthorization, MAX_CPHASH_NAMES, SessionError,
+};
 
 /// One handle of a command.
 #[derive(Debug, Clone, Copy)]
@@ -115,7 +117,8 @@ pub enum Auth<'a> {
         /// `TPM2_PolicyPassword`.
         auth_value: Option<&'a AuthValue>,
     },
-    /// An HMAC by the operation's session ([`super::Op::in_session`]). The authValue is not sent.
+    /// An HMAC by one of the operation's sessions: the k-th of a command by the k-th of [`super::Op::in_session`] and
+    /// [`super::Op::in_second_session`]. The authValue is not sent.
     Hmac {
         /// The authValue of the entity.
         auth_value: &'a AuthValue,
@@ -151,7 +154,7 @@ pub enum By {
 pub struct Context<'c> {
     pub(super) limits: &'c CommandLimits,
     pub(super) crypto: &'c mut dyn Crypto,
-    pub(super) session: Option<&'c mut Active>,
+    pub(super) sessions: &'c mut Sessions,
     pub(super) policy: Option<&'c mut Running>,
     /// [`super::dangerous::cleartext_auth`] was called.
     pub(super) expose_new_auth: bool,
@@ -195,12 +198,7 @@ fn refuse_exposed_new_auth<C: OperationCommand>(
     auths: &[Auth<'_>],
     context: &Context<'_>,
 ) -> Result<(), SessionError> {
-    let concealed = match (auths, context.session.as_deref()) {
-        (&[Auth::Hmac { auth_value, .. }], Some(active)) => {
-            active.cover().conceals(command, auth_value)
-        }
-        _ => false,
-    };
+    let concealed = context.sessions.covers().conceals(command, auths);
     if command.sends_new_auth_value() && !context.expose_new_auth && !concealed {
         return Err(SessionError::UnprotectedNewAuth);
     }
@@ -266,6 +264,7 @@ pub(super) fn exec<C: OperationCommand>(
         .map_err(FailureKind::Build)
     };
     let policy = auths.iter().any(|a| matches!(a, Auth::Policy { .. }));
+    let marked = command.sensitive_parameters();
     let len = if policy {
         let &[Auth::Policy { auth_value }] = auths else {
             return Err(session_failure(SessionError::SessionCount { count: given }));
@@ -273,56 +272,82 @@ pub(super) fn exec<C: OperationCommand>(
         let Some(running) = context.policy.as_deref_mut() else {
             return Err(session_failure(SessionError::AuthorizationForm));
         };
+        let encrypting = context.sessions.encrypts(marked);
         // A password is compared, not hashed with the Names.
-        let names = if running.hashes_names() {
+        let names = if running.hashes_names() || encrypting {
             names(&handles, loaded).map_err(session_failure)?
         } else {
             Vec::new()
         };
-        let parts = CommandParts {
+        let clear = CommandParts {
             code: command.code(),
             names: &names,
             parameters: parameters.expose(),
+        };
+        // The parameters are encrypted before any cpHash is computed (Part 1 21.1), so the encryption session goes
+        // first; its block follows that of the policy session.
+        let beside = if encrypting {
+            let made = context
+                .sessions
+                .authorize(context.crypto, &clear, &[], marked, last, 1)
+                .map_err(session_failure)?;
+            Some(made)
+        } else {
+            None
+        };
+        let (wire, nonce): (&[u8], &[u8]) = match &beside {
+            Some((wire, _)) => (wire.expose(), context.sessions.encryption_nonce()),
+            None => (parameters.expose(), &[]),
+        };
+        let parts = CommandParts {
+            parameters: wire,
+            ..clear
         };
         let authorization = running
-            .authorize(context.crypto, &parts, auth_value)
+            .authorize(context.crypto, &parts, auth_value, nonce)
             .map_err(FailureKind::Command)?;
-        frame(&[authorization.block()], parameters.expose())?
+        let mut blocks = alloc::vec![authorization.block()];
+        blocks.extend(
+            beside
+                .iter()
+                .flat_map(|(_, b)| b)
+                .map(IssuedAuthorization::block),
+        );
+        frame(&blocks, wire)?
     } else if hmac {
-        // One session, so one authorization a command.
-        let &[Auth::Hmac { auth_value, target }] = auths else {
-            return Err(session_failure(SessionError::SessionCount { count: given }));
-        };
-        let Some(active) = context.session.as_deref_mut() else {
-            return Err(session_failure(SessionError::AuthorizationForm));
-        };
         let names = names(&handles, loaded).map_err(session_failure)?;
-        let index = handles
+        let authorized = handles
             .iter()
             .flatten()
-            .position(|h| h.needs_auth)
-            .unwrap_or_default();
-        let entity = names
-            .get(index)
-            .ok_or_else(|| session_failure(SessionError::MissingName { index }))?;
-        let marked = command.sensitive_parameters();
+            .enumerate()
+            .filter(|(_, h)| h.needs_auth)
+            .map(|(index, _)| index);
+        let mut requests = Vec::with_capacity(auths.len());
+        for (auth, index) in auths.iter().zip(authorized) {
+            let &Auth::Hmac { auth_value, target } = auth else {
+                return Err(session_failure(SessionError::SessionCount { count: given }));
+            };
+            let entity = names
+                .get(index)
+                .ok_or_else(|| session_failure(SessionError::MissingName { index }))?;
+            requests.push(Request {
+                entity,
+                auth_value,
+                target,
+            });
+        }
         let parts = CommandParts {
             code: command.code(),
             names: &names,
             parameters: parameters.expose(),
         };
-        let request = Request {
-            entity,
-            auth_value,
-            target,
-            last,
-            decrypt: marked.command,
-            encrypt: marked.response,
-        };
-        let (wire, block) = active
-            .authorize(context.crypto, &parts, &request)
+        let (wire, made) = context
+            .sessions
+            .authorize(context.crypto, &parts, &requests, marked, last, 0)
             .map_err(session_failure)?;
-        frame(&[block.block()], wire.expose())?
+        let blocks: Vec<AuthorizationCommand<'_>> =
+            made.iter().map(IssuedAuthorization::block).collect();
+        frame(&blocks, wire.expose())?
     } else {
         let blocks: Vec<AuthorizationCommand<'_>> = auths
             .iter()

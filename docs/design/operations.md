@@ -13,11 +13,12 @@ the flow `Authorized` holds its one authorization, and `operate_commands.rs` and
 agreement and key-layer commands. The text below is the design as written.
 
 Built after that: the HMAC form and parameter encryption (`src/operation/session.rs`), narrower than sections 4 and 5.
-An operation has at most one session, which it starts and flushes: `Op::in_session(&SessionPlan)` with `Auth::Hmac`,
-in place of `SessionId`, `SessionPlan::Existing` and a `sessions` field, none of which is built. So no session outlives
-its operation, and `HmacSession::retract` of 2.2 was not needed. The session does the decrypting and encrypting too (no
-separate session), for what a command names in `OperationCommand::sensitive_parameters`; the order of 5 is
-`session::authorize_command`'s. One command takes one authorization. Every authorization of an operation with a session
+An operation has up to three HMAC sessions, each of which it starts and flushes: `Op::in_session(&SessionPlan)` and
+`Op::in_second_session` with `Auth::Hmac` (the k-th of a command takes the k-th), and `Op::with_encryption_session`,
+which authorizes nothing. They take the place of `SessionId`, `SessionPlan::Existing` and a `sessions` field, none of which is built. So no session outlives
+its operation, and `HmacSession::retract` of 2.2 was not needed. Decrypting and encrypting, for what a command names in
+`OperationCommand::sensitive_parameters`, is done by the first session or by the separate one, never both; the order of 5
+is `session::authorize_command`'s. A command takes one authorization, or two (`TPM2_Certify`) with two sessions. Every authorization of an operation with a session
 is `Auth::Hmac` or the policy session's `Auth::Policy` (5.1): a password beside it is refused before anything is sent.
 A success reply that fails its checks is
 `FailureKind::Session`, `attempt` `Unknown`, and the session is flushed even when the command cleared
@@ -334,7 +335,7 @@ pub struct PolicyPlan<'a> {
 
 `Op::in_policy_session(&plan)` with exactly one `Auth::Policy { auth_value }` per operation, on a command that has no
 other authorization: beside a second one (`TPM2_Certify`) it is refused before anything is sent, while a later command of
-the same operation may take two passwords. `Guarded` starts the session after its guard passed. Everything that can be
+the same operation may take two passwords or two HMAC sessions. `Guarded` starts the session after its guard passed. Everything that can be
 known is checked before anything is sent: the client digest against `auth_policy`, whether the assertions ask for an
 authValue against whether one was given, and the `PolicySecret` authorizations. A `PolicyCommandCode` that names
 another command is refused before that command is sent. The session is started just before the command that uses it
@@ -342,8 +343,12 @@ another command is refused before that command is sent. The session is started j
 did not close it. `PolicyAuthValue` adds the authValue to the HMAC key; `PolicyPassword` sends it in the `hmac` field
 and the reply's `hmac` must be empty, so that reply is not authenticated; with neither the HMAC is keyed by the session
 key alone. `PolicySecret` is authorized by a password or by the operation's HMAC session, not by another policy
-session, and is sent with an empty `nonceTPM` and `cpHashA` and no expiration. No parameter is encrypted through a
-policy session, so a new authValue under one is refused unless `operation::dangerous::cleartext_auth` is used.
+session, and is sent with an empty `nonceTPM` and `cpHashA` and no expiration. No parameter is encrypted through the
+policy session itself (its `sessionValue` would take the entity's authValue whether or not the policy asks, Part 1 21.1
+NOTE 1). `Op::with_encryption_session` puts an HMAC session beside it: that session's `sessionValue` is its session key
+alone, the parameter is encrypted before either `cpHash`, and the policy session's HMAC takes in its `nonceTPM` (Part 1
+19.6.5). A new authValue under a policy session is refused unless that session is salted, or bound to an entity with an
+authValue that is not empty, or `operation::dangerous::cleartext_auth` is used.
 `TrialDigest` runs a trial plan and gives the digest. A policy session is not kept across operations. Never run against
 a TPM.
 

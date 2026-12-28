@@ -51,6 +51,8 @@ pub enum Fault {
     OtherDigest,
     /// Answer with `continueSession` SET in an otherwise good reply.
     ContinueSet,
+    /// Run the command and alter the response HMAC of the encryption session.
+    BadEncryptionHmac,
 }
 
 pub fn hash(parts: &[&[u8]]) -> Vec<u8> {
@@ -80,6 +82,26 @@ fn trimmed(b: &[u8]) -> &[u8] {
 
 fn cc(code: CommandCode) -> [u8; 4] {
     code.raw().to_be_bytes()
+}
+
+/// The `userAuth` of a `TPMS_SENSITIVE_CREATE`.
+fn user_auth(sensitive: &[u8]) -> Vec<u8> {
+    In(sensitive).sized().to_vec()
+}
+
+/// XOR obfuscation of the data of the first parameter of `parameters` (Part 1 21.2).
+fn xor(key: &[u8], newer: &[u8], older: &[u8], parameters: &mut [u8]) {
+    let n = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+    let bits = u32::try_from(n * 8).unwrap().to_be_bytes();
+    let mut mask = Vec::new();
+    let mut i = 1u32;
+    while mask.len() < n {
+        mask.extend(mac(key, &[&i.to_be_bytes(), b"XOR\0", newer, older, &bits]));
+        i += 1;
+    }
+    for (d, m) in parameters[2..2 + n].iter_mut().zip(mask) {
+        *d ^= m;
+    }
 }
 
 struct In<'a>(&'a [u8]);
@@ -132,6 +154,7 @@ struct Session {
     command_code: Option<u32>,
     auth_value: bool,
     password: bool,
+    /// Started with XOR obfuscation.
     xor: bool,
 }
 
@@ -194,6 +217,14 @@ pub struct Model {
     pub sent: Vec<Vec<u8>>,
     /// Signatures made.
     pub signed: usize,
+    /// The `userAuth` of each create, as the model read it.
+    pub creates: Vec<Vec<u8>>,
+    /// The response parameters of `TPM2_Create`.
+    pub create_reply: Vec<u8>,
+    /// What `TPM2_RSA_Decrypt` answers.
+    pub plaintext: Vec<u8>,
+    /// Every reply, as it went over the transport.
+    pub replies: Vec<Vec<u8>>,
 }
 
 impl Model {
@@ -210,6 +241,10 @@ impl Model {
             fault: None,
             sent: Vec::new(),
             signed: 0,
+            creates: Vec::new(),
+            create_reply: Vec::new(),
+            plaintext: Vec::new(),
+            replies: Vec::new(),
         }
     }
 
@@ -265,14 +300,13 @@ impl Model {
         let nonce_caller = c.sized().to_vec();
         let encrypted = c.sized().to_vec();
         let kind = c.u8();
-        let xor = match c.u16() {
-            a if a == Alg::NULL.raw() => false,
-            a => {
-                assert_eq!(a, Alg::XOR.raw(), "XOR is the one encryption of the model");
-                assert_eq!(c.u16(), Alg::SHA256.raw());
-                true
-            }
-        };
+        let algorithm = c.u16();
+        let xor = algorithm != Alg::NULL.raw();
+        if xor {
+            assert_eq!(algorithm, Alg::XOR.raw(), "these tests encrypt by XOR");
+            assert_eq!(kind, 0, "these tests encrypt with an HMAC session");
+            assert_eq!(c.u16(), Alg::SHA256.raw());
+        }
         assert_eq!(c.u16(), Alg::SHA256.raw());
         assert_eq!(c.0, b"");
         let mut seed = Vec::new();
@@ -403,6 +437,7 @@ impl Model {
                 (Some(handle), out)
             }
             CommandCode::CREATE_PRIMARY => {
+                self.creates.push(user_auth(p.sized()));
                 let (object, out) = self.primary.clone().expect("nothing to create");
                 self.next += 1;
                 let handle = 0x8000_0000 + self.next;
@@ -416,7 +451,11 @@ impl Model {
                 out.extend(sized(&[0xBB; 32]));
                 (None, out)
             }
-            CommandCode::CREATE => (None, Vec::new()),
+            CommandCode::CREATE => {
+                self.creates.push(user_auth(p.sized()));
+                (None, self.create_reply.clone())
+            }
+            CommandCode::RSA_DECRYPT => (None, sized(&self.plaintext)),
             CommandCode::NV_DEFINE_SPACE => {
                 let auth = p.sized().to_vec();
                 let mut area = In(p.sized());
@@ -484,7 +523,17 @@ impl Model {
         let nonce_caller = auth.sized().to_vec();
         let attributes = auth.u8();
         let sent = auth.sized().to_vec();
-        assert_eq!(auth.0, b"", "one authorization");
+        // a second block is an encryption session
+        let beside = (!auth.0.is_empty()).then(|| {
+            let session = auth.u32();
+            let nonce = auth.sized().to_vec();
+            let attributes = auth.u8();
+            (session, nonce, attributes, auth.sized().to_vec())
+        });
+        assert_eq!(
+            auth.0, b"",
+            "one authorization and one encryption session at most"
+        );
         let mut parameters = c.0.to_vec();
         let entity = self.entities[&handles[0]].clone();
 
@@ -568,10 +617,26 @@ impl Model {
             names.extend(self.name_of(*h));
         }
         let cp = hash(&[&cc(code), &names, &parameters]);
+        let mut extra = Vec::new();
+        if let Some((handle, nonce, attributes, sent)) = &beside {
+            let Some(s) = self.sessions.get(handle) else {
+                return failed(0x0000_0918);
+            };
+            assert_eq!(s.kind, 0);
+            assert!(s.xor, "no algorithm to encrypt with");
+            assert_ne!(attributes & 0x60, 0, "it authorizes nothing");
+            extra.clone_from(&s.nonce_tpm);
+            // the session key alone, whatever the entity
+            let empty = s.key.is_empty() && sent.is_empty();
+            if !empty && *sent != mac(&s.key, &[&cp, nonce, &s.nonce_tpm, &[*attributes]]) {
+                return failed(auth_fail() + 0x100);
+            }
+        }
         if let Some(key) = &key {
             let nonce_tpm = &self.sessions[&session_handle].nonce_tpm;
             let empty = key.is_empty() && sent.is_empty();
-            if !empty && sent != mac(key, &[&cp, &nonce_caller, nonce_tpm, &[attributes]]) {
+            let expected = mac(key, &[&cp, &nonce_caller, nonce_tpm, &extra, &[attributes]]);
+            if !empty && sent != expected {
                 count(self, false);
                 return failed(wrong);
             }
@@ -616,9 +681,22 @@ impl Model {
                 .for_each(|(d, m)| *d ^= m);
         }
 
-        let (loaded, out) = self.run(code, &handles, &parameters);
+        if let Some((handle, nonce, attributes, _)) = &beside {
+            if attributes & 0x20 != 0 {
+                let s = &self.sessions[handle];
+                xor(&s.key, nonce, &s.nonce_tpm, &mut parameters);
+            }
+        }
+
+        let (loaded, mut out) = self.run(code, &handles, &parameters);
 
         self.next += 1;
+        let other_nonce = vec![u8::try_from(self.next).unwrap() ^ 0x80; 32];
+        if let Some((handle, nonce, attributes, _)) = &beside {
+            if attributes & 0x40 != 0 {
+                xor(&self.sessions[handle].key, &other_nonce, nonce, &mut out);
+            }
+        }
         let password = session_handle == RS_PW;
         let nonce_tpm = if password {
             Vec::new()
@@ -655,11 +733,31 @@ impl Model {
         if let Some(h) = loaded {
             body.extend(h.to_be_bytes());
         }
+        let rp = hash(&[&0u32.to_be_bytes(), &cc(code), &out]);
         body.extend(u32::try_from(out.len()).unwrap().to_be_bytes());
         body.extend(out);
         body.extend(sized(&nonce_tpm));
         body.push(answered);
         body.extend(sized(&hmac));
+        if let Some((handle, nonce, attributes, sent)) = beside {
+            let key = self.sessions[&handle].key.clone();
+            let mut hmac = if key.is_empty() && sent.is_empty() {
+                Vec::new()
+            } else {
+                mac(&key, &[&rp, &other_nonce, &nonce, &[attributes]])
+            };
+            if fault == Some(Fault::BadEncryptionHmac) {
+                *hmac.last_mut().unwrap() ^= 1;
+            }
+            body.extend(sized(&other_nonce));
+            body.push(attributes);
+            body.extend(sized(&hmac));
+            if attributes & 1 == 0 {
+                self.sessions.remove(&handle);
+            } else {
+                self.sessions.get_mut(&handle).unwrap().nonce_tpm = other_nonce;
+            }
+        }
         frame(0x8002, 0, &body)
     }
 
@@ -716,6 +814,7 @@ impl Transport for Model {
             _ => None,
         };
         let reply = self.answer(command, fault);
+        self.replies.push(reply.clone());
         if fault == Some(Fault::Lost) {
             return Err(TransportError::Unavailable);
         }

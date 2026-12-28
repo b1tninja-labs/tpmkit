@@ -22,8 +22,8 @@ keys have their own templates (`TemplateKey::RsaStorage`, `EccStorage`). Nothing
 
 **Built since (2026-12-27).** A locator drives loading and opening (`load_locator`, `load_under_persistent`,
 `open_locator`); the public area a create returns is held to the template; attestation key templates
-(`TemplateKey::RsaAttest`, `EccAttest`) with `KeyOps::quote` and `KeyOps::certify` (4.9; certify with two passwords, not
-with sessions); `Capabilities::check_template` for a caller that asks before a create.
+(`TemplateKey::RsaAttest`, `EccAttest`) with `KeyOps::quote` and `KeyOps::certify` (4.9; certify with two passwords or two
+HMAC sessions); `Capabilities::check_template` for a caller that asks before a create.
 
 **Owner decision (2026-12-27): attestation asks for a restricted key.** `KeyOps::quote` and `KeyOps::certify` refuse a
 signing key with `restricted` CLEAR before anything is sent (`OperateError::UnrestrictedKey`): it signs any digest, so
