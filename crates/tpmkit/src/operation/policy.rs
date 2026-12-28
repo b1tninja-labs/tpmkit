@@ -16,7 +16,7 @@ use crate::crypto::Crypto;
 use crate::framing::SuccessResponse;
 use crate::handles::{Handle, Name, PermanentValueHandle};
 use crate::keys::Cause;
-use crate::marshal::{MarshalError, Reader};
+use crate::marshal::{Limit, MarshalError, Reader};
 use crate::policy::{
     AuthRequirement, POLICY_OR_LIST, PcrDigestInput, PolicyError, PolicySession, SessionKind,
     build_policy_auth_value, build_policy_command_code, build_policy_get_digest, build_policy_or,
@@ -69,12 +69,30 @@ pub enum PolicyAssertion<'a> {
 /// [`super::Op::in_policy_session`]. There is no `Default`.
 ///
 /// Everything that can be known before the TPM is asked is checked before anything is sent: the digest the assertions
-/// give is computed here, compared with `auth_policy`, and the authValue of [`Auth::Policy`] is matched with what the
-/// assertions ask. The session is started just before the command that uses it (after the load of
+/// give is computed here, compared with `auth_policy`, the authValue of [`Auth::Policy`] is matched with what the
+/// assertions ask, each `policy_ref` is held to `limits.digest_size`, and a `TPM2_PolicyCommandCode` is compared with
+/// the code of the command the session will authorize. That command is not yet made when it is the one after the load of
+/// [`super::WithLoadedKey`]: declare its code with [`super::Op::policy_authorizes`], or a wrong one is found only when
+/// the command is made, after the assertions and the load. The session is started just before the command that uses it (after the load of
 /// [`super::WithLoadedKey`]), so an assertion that checks a secret is not made for a key that did not load.
 ///
 /// The policy session itself encrypts nothing. A command with a new authValue that it authorizes is refused unless a
 /// session of [`super::Op::with_encryption_session`] hides it, or after [`super::dangerous::cleartext_auth`].
+///
+/// **What an unsalted, unbound policy session that asks for no authValue does not protect** (neither
+/// `TPM2_PolicyAuthValue` nor `TPM2_PolicyPassword`). Its session key is empty, so the key of the response HMAC is
+/// empty: **anyone who saw the nonces can forge a reply** (with [`crate::session::EmptyKeyHmac::Omit`] there is no HMAC
+/// at all). Nothing of the response is encrypted either, so **its secrets cross in clear**: the message of an RSA
+/// decryption, the point of an ECDH, and, where the session is used on the wire, unsealed data. Nothing is refused for
+/// this. What helps:
+///
+/// * **Authenticity:** salt the session (`start.salt`), or bind it to an entity with a strong authValue that the party
+///   does not know. The session key is then not empty, and a reply that was altered or made up is refused.
+/// * **Secrecy:** add a salted (or so bound) encryption session, [`super::Op::with_encryption_session`], which encrypts
+///   the response of a decryption and of an ECDH, and whose own HMAC covers that reply. Against a party that can also
+///   alter the command this is not enough alone: with an empty policy HMAC key it can remove the encryption, redo the
+///   HMAC and read the answer the TPM then gives in clear (the client rejects that reply, too late for secrecy). Salt
+///   the policy session as well.
 #[derive(Debug)]
 pub struct PolicyPlan<'a> {
     /// What `TPM2_StartAuthSession` is asked for: `sessionType` `TPM_SE_POLICY`, or `TPM_SE_TRIAL` for
@@ -330,10 +348,12 @@ impl OwnedPolicy {
     }
 
     /// Everything that can be refused before anything is sent. `given` is the authValue of the flow's
-    /// [`Auth::Policy`]; a trial session authorizes nothing and has none.
+    /// [`Auth::Policy`]; a trial session authorizes nothing and has none. `authorizes` is the code of the command the
+    /// session will authorize, where it is known.
     pub(super) fn check(
         self,
         given: Option<&AuthValue>,
+        authorizes: Option<CommandCode>,
         crypto: &mut dyn Crypto,
         knobs: SessionKnobs,
         limits: &CommandLimits,
@@ -343,6 +363,19 @@ impl OwnedPolicy {
         for (index, a) in self.assertions.iter().enumerate() {
             if matches!(a, OwnedAssertion::Secret { name: None, .. }) {
                 return Err(SessionError::MissingName { index }.into());
+            }
+            if let OwnedAssertion::Secret { policy_ref, .. } = a {
+                // A `TPM2B` cannot hold more than its `UINT16` size says, whatever the caller's limit.
+                let limit = Limit {
+                    max: limits.digest_size.max.min(usize::from(u16::MAX)),
+                    ..limits.digest_size
+                };
+                if !limit.contains(policy_ref.len()) {
+                    return Err(Cause::Marshal(MarshalError::SizeOutOfRange {
+                        size: policy_ref.len(),
+                        limit,
+                    }));
+                }
             }
             a.update(&mut digest, crypto, limits)?;
         }
@@ -354,6 +387,11 @@ impl OwnedPolicy {
             return Err(PolicyError::AuthPolicyMismatch.into());
         }
         if kind == SessionKind::Real {
+            if let (Some(set), Some(requested)) = (digest.command_code(), authorizes) {
+                if set != requested {
+                    return Err(PolicyError::CommandCodeConflict { set, requested }.into());
+                }
+            }
             match (digest.auth_requirement(), given) {
                 (AuthRequirement::None, Some(_)) => {
                     return Err(PolicyError::AuthValueNotUsed.into());

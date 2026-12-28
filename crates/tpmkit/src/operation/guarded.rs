@@ -61,6 +61,10 @@ impl<G: OperationCommand, C: OperationCommand> Steps for GuardedState<'_, G, C> 
         exposes(&self.command, &[self.auth], covers)
     }
 
+    fn policy_command_code(&self) -> Option<CommandCode> {
+        matches!(self.auth, Auth::Policy { .. }).then(|| self.command.code())
+    }
+
     /// The session is started after the guard passed: just before the command it authorizes.
     fn uses_policy(&self) -> bool {
         self.passed && self.reply.is_none() && matches!(self.auth, Auth::Policy { .. })

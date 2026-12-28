@@ -315,6 +315,35 @@ fn a_quote_reply_that_contradicts_the_request_is_refused() {
     }
 }
 
+/// The TPM clears the bits of PCR it does not have; any other difference from the selection asked for is refused. The
+/// request is one SHA-256 bank of three octets selecting PCR 0.
+#[test]
+fn a_quote_of_another_pcr_selection_is_refused() {
+    let with = |selection: &str| {
+        let mut body = hex(selection);
+        body.extend(sized(&sha256(&[&VALUE])));
+        let signed = attest(0x8018, NONCE, &body);
+        quote(&attest_reply(&signed, &signature(&signed, "000B"), 1)).0
+    };
+    assert!(with("00000001 000B 03 010000").is_ok());
+    // cleared by a TPM that has no such PCR
+    assert!(with("00000001 000B 03 000000").is_ok());
+    for other in [
+        "00000001 000B 03 030000",
+        "00000001 000B 03 020000",
+        "00000001 0004 03 010000",
+        "00000001 000B 02 0100",
+        "00000000",
+        "00000002 000B 03 010000 000B 03 000000",
+    ] {
+        assert_eq!(
+            with(other).map(|_| ()),
+            Err(FailureKind::Reply(Cause::Attest(AttestError::PcrSelection))),
+            "{other}"
+        );
+    }
+}
+
 #[test]
 fn quote_refuses_a_key_or_scheme_before_anything_is_sent() {
     let ops = key_ops();

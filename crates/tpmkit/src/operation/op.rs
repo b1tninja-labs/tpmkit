@@ -46,6 +46,10 @@ pub trait Steps {
     fn authorizations(&self) -> [&[Auth<'_>]; 2];
     /// Whether a command that is already made has a new authValue that `covers` would not hide.
     fn exposes_new_auth(&self, covers: Covers) -> bool;
+    /// The code of the command the policy session authorizes, where the flow knows it before anything is sent.
+    fn policy_command_code(&self) -> Option<CommandCode> {
+        None
+    }
     /// Whether the command to be made next is authorized by the policy session.
     fn uses_policy(&self) -> bool {
         false
@@ -144,6 +148,8 @@ pub struct Op<F: Flow> {
     stages: [SessionStage; PLACES],
     sessions: Sessions,
     policy: PolicyStage,
+    /// [`Op::policy_authorizes`].
+    declared_code: Option<CommandCode>,
     expose_new_auth: bool,
     signer: Signer,
     /// Commands of the flow handed out so far.
@@ -242,6 +248,7 @@ impl<F: Flow> Op<F> {
             stages: core::array::from_fn(|_| SessionStage::None),
             sessions: Sessions::default(),
             policy: PolicyStage::None,
+            declared_code: None,
             expose_new_auth: false,
             signer: Signer::Unchecked,
             handed_out: 0,
@@ -298,6 +305,20 @@ impl<F: Flow> Op<F> {
     pub fn in_policy_session(mut self, plan: &PolicyPlan<'_>) -> Self {
         if self.handed_out == 0 && !self.done {
             self.policy = PolicyStage::Planned(alloc::boxed::Box::new(OwnedPolicy::new(plan)));
+        } else {
+            self.fail(FailureKind::Misuse, None, None);
+        }
+        self
+    }
+
+    /// Say which command the policy session will authorize, when the flow cannot: the command
+    /// [`super::WithLoadedKey`] (and so [`crate::keys::KeyOps::with_blob`]) makes after the load. A
+    /// `TPM2_PolicyCommandCode` of the plan that names another one is then refused before anything is sent. Where the
+    /// flow knows its command, that is what is compared and this is not read. Call it before the first command.
+    #[must_use]
+    pub fn policy_authorizes(mut self, code: CommandCode) -> Self {
+        if self.handed_out == 0 && !self.done {
+            self.declared_code = Some(code);
         } else {
             self.fail(FailureKind::Misuse, None, None);
         }
@@ -527,9 +548,11 @@ impl<F: Flow> Op<F> {
                 Auth::Policy { auth_value } => *auth_value,
                 _ => None,
             });
+        let authorizes = self.steps.policy_command_code().or(self.declared_code);
         match core::mem::replace(&mut self.policy, PolicyStage::None) {
             PolicyStage::Planned(plan) => {
-                let ready = plan.check(given, env.crypto, env.knobs.session, env.limits)?;
+                let knobs = env.knobs.session;
+                let ready = plan.check(given, authorizes, env.crypto, knobs, env.limits)?;
                 self.policy = PolicyStage::Ready(alloc::boxed::Box::new(ready));
             }
             other => self.policy = other,

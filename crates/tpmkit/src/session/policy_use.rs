@@ -13,6 +13,12 @@
 //!   that asked for no authValue when [`EmptyKeyHmac::Omit`] is chosen: such a reply is not authenticated.
 //! - The use is made with `continueSession` CLEAR. A policy session that is kept open has its policy data reset when
 //!   the nonce rolls, so this module offers no second use.
+//! - **With [`PolicyUse::Session`] on an unsalted, unbound session the session key is empty, and so is the key of the
+//!   response HMAC**: a reply can be forged by anyone who saw the nonces. Nothing here encrypts, so the response's
+//!   secrets (a decryption, an ECDH point, unsealed data) cross in clear. A salt, or a `bind` entity with a strong
+//!   authValue, gives the session a key, which makes the reply authentic but not secret. Secrecy takes an encryption
+//!   session besides (below), itself salted or bound, and against a party that can alter the command a keyed policy
+//!   session too (see `crate::operation::PolicyPlan`).
 //! - A trial session cannot authorize (Part 3 11.1).
 //! - Parameter encryption and audit through a policy session are not built. A second, HMAC, session encrypts beside it
 //!   (`crate::operation::Op::with_encryption_session`).

@@ -338,7 +338,9 @@ other authorization: beside a second one (`TPM2_Certify`) it is refused before a
 the same operation may take two passwords or two HMAC sessions. `Guarded` starts the session after its guard passed. Everything that can be
 known is checked before anything is sent: the client digest against `auth_policy`, whether the assertions ask for an
 authValue against whether one was given, and the `PolicySecret` authorizations. A `PolicyCommandCode` that names
-another command is refused before that command is sent. The session is started just before the command that uses it
+another command than the one to be authorized is refused with the rest, and so is a `policyRef` outside
+`limits.digest_size`; the command `WithLoadedKey` makes after its load is not known then, so it is compared only if the
+caller declared it (`Op::policy_authorizes`), and otherwise before that command is sent. The session is started just before the command that uses it
 (after the load in `WithLoadedKey`), used once with `continueSession` CLEAR, and flushed on every path on which the TPM
 did not close it. `PolicyAuthValue` adds the authValue to the HMAC key; `PolicyPassword` sends it in the `hmac` field
 and the reply's `hmac` must be empty, so that reply is not authenticated; with neither the HMAC is keyed by the session

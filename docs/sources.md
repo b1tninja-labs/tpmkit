@@ -355,6 +355,21 @@ errata 1.8 not searched again for this.
 - Part 1 18.6: an HMAC or policy session occurs only once in an authorization area, so two HMAC authorizations take two
   sessions (`Op::in_second_session`).
 
+## The PCR selection a quote attests (read 2026-12-27, Rev 01.59)
+
+Read through the `tcg` collection for `operation/attest_commands.rs`.
+
+- Part 3 18.4 Detailed Actions (`tpm2-r159-part3-code`): `PCRComputeCurrentDigest` changes `PCRselect`, and the changed
+  value is what is put in `quoted.attested.quote.pcrSelect`.
+- Part 4 `PCRComputeCurrentDigest` (8.7.2.21) calls `FilterPcr` (8.7.2.11) on each entry. It CLEARs the bits of PCR not
+  allocated in the bank, every bit when the bank is not allocated, and changes neither `count`, `hash` nor
+  `sizeofSelect`.
+- Part 1 17.5: selecting a PCR that is not implemented is not an error and adds nothing to the digest. 17.6: the
+  selection is filtered before it is reported.
+
+So the attested selection may have fewer bits than the request and no other difference. The operation accepts that and
+cannot tell an unimplemented PCR from one the reply merely left out; `attest::check_quote` compares exactly.
+
 ## A separate encryption session and two authorizing sessions (read 2026-12-27, Rev 01.59)
 
 For `crates/tpmkit/src/operation/`, from `tcg_read` of `tpm2-r159-part1` and `-part4-code` (the collection marks 01.59

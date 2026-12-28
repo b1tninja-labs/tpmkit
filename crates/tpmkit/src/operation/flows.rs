@@ -152,6 +152,10 @@ impl<C: OperationCommand> Steps for SingleState<'_, C> {
         self.reply.is_none() && exposes(&self.command, self.auths.get(), covers)
     }
 
+    fn policy_command_code(&self) -> Option<CommandCode> {
+        by_policy(self.auths.get()).then(|| self.command.code())
+    }
+
     fn uses_policy(&self) -> bool {
         self.reply.is_none() && by_policy(self.auths.get())
     }
@@ -240,6 +244,11 @@ where
     /// Only the load is made yet. The command `then` makes is asked about when it is.
     fn exposes_new_auth(&self, covers: Covers) -> bool {
         exposes(&self.load, &[self.parent_auth], covers)
+    }
+
+    /// The load's when the parent is authorized by the policy session. The command `then` makes is not made yet.
+    fn policy_command_code(&self) -> Option<CommandCode> {
+        by_policy(&[self.parent_auth]).then(|| self.load.code())
     }
 
     fn uses_policy(&self) -> bool {

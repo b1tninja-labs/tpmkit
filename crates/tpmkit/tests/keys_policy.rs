@@ -18,7 +18,7 @@ use tpmkit::commands::{CommandLimits, PcrSelection};
 use tpmkit::constants::{Alg, CommandCode, SessionType};
 use tpmkit::handles::{Handle, Name, PersistentHandle};
 use tpmkit::keys::{Cause, KeyBlob};
-use tpmkit::marshal::Limit;
+use tpmkit::marshal::{Limit, MarshalError};
 use tpmkit::object::Creation;
 use tpmkit::operate::{HashCheckTicket, OperateLimits, SignRequest, SignScheme};
 use tpmkit::operation::dangerous;
@@ -571,8 +571,82 @@ fn a_command_code_the_session_does_not_allow_is_not_sent() {
         f.kind,
         FailureKind::Command(Cause::Policy(PolicyError::CommandCodeConflict { .. }))
     ));
-    assert_eq!(m.codes(), [START, CODE, FLUSH]);
+    assert_eq!(m.codes(), []);
     assert_eq!(m.loaded(), (vec![], vec![]));
+}
+
+/// The command after a load is not made yet: declared, its code is compared before anything is sent; undeclared, the
+/// conflict shows only when the command is made.
+#[test]
+fn a_declared_command_code_the_session_does_not_allow_sends_nothing() {
+    for declared in [true, false] {
+        let parent_auth = AuthValue::from_raw(PARENT_AUTH);
+        let parent = PersistentHandle::new(PARENT).unwrap().into();
+        let blob = KeyBlob::new(&[9; 8], &hex(ECC_PUBLIC), &limits()).unwrap();
+        let public = public();
+        let assertions = [PolicyAssertion::CommandCode(CommandCode::LOAD)];
+        let then_auths = [Auth::Policy { auth_value: None }];
+        let mut op = Op::new(WithLoadedKey {
+            load: LoadKey::new(parent, &blob, &limits()).unwrap(),
+            parent_auth: Auth::Password(&parent_auth),
+            expect_name: None,
+            then: |handle: tpmkit::handles::TransientHandle, _: &Name| {
+                Ok(sign_command(handle.into(), &public))
+            },
+            then_auths: &then_auths,
+        })
+        .in_policy_session(&plan(&assertions));
+        if declared {
+            op = op.policy_authorizes(SIGN);
+        }
+        let mut m = Model::new();
+        m.insert(
+            PARENT,
+            entity(
+                Name::from_handle(tpmkit::handles::PermanentValueHandle::NULL),
+                PARENT_AUTH,
+                &[],
+            ),
+        );
+        m.loadable = Some(entity(key_name(), KEY_AUTH, &[]));
+        let f = failure(drive(&mut m, op));
+        assert_eq!(
+            f.kind,
+            FailureKind::Command(Cause::Policy(PolicyError::CommandCodeConflict {
+                set: CommandCode::LOAD,
+                requested: SIGN,
+            }))
+        );
+        assert_eq!(m.sent.is_empty(), declared);
+        assert_eq!(m.loaded(), (vec![], vec![]));
+    }
+}
+
+#[test]
+fn a_policy_ref_too_long_for_the_limits_sends_nothing() {
+    let pin = AuthValue::from_raw(PIN);
+    let name = index_name();
+    let long = vec![0x5A; usize::from(u16::MAX) + 1];
+    let assertions = [PolicyAssertion::Secret {
+        auth_handle: Handle(INDEX),
+        name: Some(&name),
+        auth: Auth::Password(&pin),
+        policy_ref: &long,
+    }];
+    let public = public();
+    let auths = [Auth::Policy { auth_value: None }];
+    let op = Op::new(Single {
+        command: sign_command(key(), &public),
+        auths: &auths,
+    })
+    .in_policy_session(&plan(&assertions));
+    let mut m = model(&[]);
+    let f = failure(drive(&mut m, op));
+    assert!(matches!(
+        f.kind,
+        FailureKind::Command(Cause::Marshal(MarshalError::SizeOutOfRange { .. }))
+    ));
+    assert_eq!(m.codes(), []);
 }
 
 /// A trial session gives the digest the key is to be made with; it authorizes nothing and is flushed.

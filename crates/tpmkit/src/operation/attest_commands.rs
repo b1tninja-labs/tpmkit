@@ -132,6 +132,16 @@ impl Request {
     }
 }
 
+/// Whether `attested` is `asked` with no more than some bits cleared.
+fn within(attested: &[PcrSelection<'_>], asked: &[(Alg, Vec<u8>)]) -> bool {
+    attested.len() == asked.len()
+        && attested.iter().zip(asked).all(|(got, (hash, select))| {
+            got.hash == *hash
+                && got.select.len() == select.len()
+                && got.select.iter().zip(select).all(|(g, a)| g & !a == 0)
+        })
+}
+
 fn authorized(key: ObjectHandle, name: Option<&Name>) -> CommandHandle<'_> {
     CommandHandle {
         handle: Handle(key.raw()),
@@ -144,9 +154,17 @@ fn authorized(key: ObjectHandle, name: Option<&Name>) -> CommandHandle<'_> {
 ///
 /// It has the key's handle and no more than its Name, so it cannot check that the key is restricted, and an unrestricted
 /// key's quote proves nothing (Part 1 31.2): the caller checks, or uses [`crate::keys::KeyOps::quote`], which does.
+///
+/// The attested PCR selection is compared with the one sent. It must have the same banks in the same order, each of the
+/// same size, and select no PCR that was not asked for. **Bits that were asked for and are CLEAR in the reply are
+/// accepted**: the TPM clears the bits of PCR it does not implement (Part 1 17.6; Part 4 `FilterPcr`), and the
+/// operation cannot tell which those are. So a reply may cover fewer registers than asked;
+/// [`crate::attest::check_quote`] compares the selection exactly.
 pub struct QuoteRegisters {
     key: ObjectHandle,
     name: Option<Name>,
+    /// Each bank asked for and its `pcrSelect`.
+    selection: Vec<(Alg, Vec<u8>)>,
     request: Request,
 }
 
@@ -166,6 +184,10 @@ impl QuoteRegisters {
         Ok(Self {
             key,
             name: None,
+            selection: selection
+                .iter()
+                .map(|s| (s.hash, s.select.to_vec()))
+                .collect(),
             request: Request {
                 qualifying_data: qualifying_data.to_vec(),
                 parameters: quote_parameters(qualifying_data, scheme, selection, limits)?,
@@ -230,8 +252,14 @@ impl OperationCommand for QuoteRegisters {
         _crypto: &dyn Crypto,
         _limits: &CommandLimits,
     ) -> Result<SignedAttestation, Cause> {
-        self.request
-            .reply(response, StructureTag::ATTEST_QUOTE, |_| Ok(()))
+        self.request.reply(
+            response,
+            StructureTag::ATTEST_QUOTE,
+            |attested| match attested {
+                Attested::Quote { selection, .. } if within(selection, &self.selection) => Ok(()),
+                _ => Err(AttestError::PcrSelection),
+            },
+        )
     }
 }
 
