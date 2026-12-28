@@ -5,9 +5,15 @@
 //! without takes the call's, which may then not be null (Part 3 18.1; Part 1 31.1 asks a restricted key for
 //! [`SigScheme::Null`], which this layer does not insist on). The signing schemes are RSASSA, RSAPSS and ECDSA.
 //!
-//! **An unrestricted key is accepted**, as the TPM accepts it, but it can sign a structure it did not make, so its
-//! attestations prove nothing (Part 1 31.2). Make the signing key with [`super::TemplateKey::EccAttest`] or
-//! [`super::TemplateKey::RsaAttest`]. What the reply claims is compared with the request
+//! **The signing key must be restricted.** The TPM accepts an unrestricted one, but that key signs any digest, one of a
+//! structure the TPM did not make included, so its attestations prove nothing (Part 1 31.2). The operation fails with
+//! [`OperateError::UnrestrictedKey`] before anything is sent, with or without a session, unless
+//! [`crate::operation::dangerous::unrestricted_signer`] is called on it. The attributes asked are those of the public
+//! area the [`Key`] value carries. Make the signing key with [`super::TemplateKey::EccAttest`] or
+//! [`super::TemplateKey::RsaAttest`].
+//!
+//! The raw commands [`QuoteRegisters`] and [`CertifyKey`] take handles (and at most Names), which say nothing of the
+//! key's attributes: an [`Op`] made from them does not check this, and the caller must. What the reply claims is compared with the request
 //! ([`crate::operation::SignedAttestation`]); the signature is not verified: [`crate::attest::check_quote`] and
 //! [`crate::attest::check_certify`] do that with the caller's verifier.
 
@@ -93,7 +99,10 @@ impl KeyOps {
     /// nonce. The register values are not returned (Part 3 18.4); read them separately to check the digest.
     ///
     /// # Errors
-    /// [`Error::Local`]: the key or scheme does not allow this, or a size is outside `limits`.
+    /// [`Error::Local`]: the key or scheme does not allow this, or a size is outside `limits`. When run,
+    /// [`OperateError::UnrestrictedKey`] for a key that is not restricted: it signs any digest, so its quote proves
+    /// nothing. [`crate::operation::dangerous::unrestricted_signer`] allows it. The check is of the attributes of the
+    /// public area `key` carries.
     pub fn quote<'a, K: Key + ?Sized>(
         &self,
         key: &K,
@@ -117,7 +126,8 @@ impl KeyOps {
         Ok(Op::new(Authorized {
             command,
             auth: key_auth,
-        }))
+        })
+        .attested_by(key.public()))
     }
 
     /// `TPM2_Certify`: `signer` signs a statement that `object` is loaded, naming it. `auths` authorize `object` (ADMIN
@@ -125,7 +135,9 @@ impl KeyOps {
     /// only once in a command, so an operation given one is refused when it is run.
     ///
     /// # Errors
-    /// [`Error::Local`]: `signer` or the scheme does not allow this, or a size is outside `limits`.
+    /// [`Error::Local`]: `signer` or the scheme does not allow this, or a size is outside `limits`. When run,
+    /// [`OperateError::UnrestrictedKey`] for a `signer` that is not restricted, as for [`KeyOps::quote`]; `object`
+    /// may be any key.
     pub fn certify<'a, O: Key + ?Sized, S: Key + ?Sized>(
         &self,
         object: &O,
@@ -146,6 +158,6 @@ impl KeyOps {
         .map_err(Error::local)?
         .expecting(signs_with)
         .with_names(*object.name(), *signer.name());
-        Ok(Op::new(Single { command, auths }))
+        Ok(Op::new(Single { command, auths }).attested_by(signer.public()))
     }
 }

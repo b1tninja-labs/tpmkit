@@ -20,8 +20,10 @@ use crate::framing::{
 use crate::handles::{Handle, HmacSessionHandle, PolicySessionHandle, TransientHandle};
 use crate::keys::Cause;
 use crate::object::{FlushTarget, ObjectCommand, ObjectLimits};
+use crate::operate::OperateError;
 use crate::secret::wipe;
 use crate::session::{AuthTarget, SessionError, SessionStart, Unsupported};
+use crate::structs::{ObjectAttributes, Public};
 
 /// A use of the TPM that [`Op`] can run. Sealed: the flows are those of this module.
 pub trait Flow {
@@ -85,6 +87,17 @@ enum Pending {
     Flush,
 }
 
+/// What is known of the key whose signature the flow asks for as a proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Signer {
+    /// Restricted, not used as a proof, or not told: a command made by hand carries only handles.
+    Unchecked,
+    /// Known not to be restricted: refused.
+    Unrestricted,
+    /// Known not to be restricted, and the caller asked for it.
+    Allowed,
+}
+
 /// The session of an operation.
 enum SessionStage {
     /// None was asked for, or it is over.
@@ -118,6 +131,7 @@ pub struct Op<F: Flow> {
     session: SessionStage,
     policy: PolicyStage,
     expose_new_auth: bool,
+    signer: Signer,
     /// Commands of the flow handed out so far.
     handed_out: usize,
     lost_exchange: bool,
@@ -214,6 +228,7 @@ impl<F: Flow> Op<F> {
             session: SessionStage::None,
             policy: PolicyStage::None,
             expose_new_auth: false,
+            signer: Signer::Unchecked,
             handed_out: 0,
             lost_exchange: false,
             done: false,
@@ -255,6 +270,25 @@ impl<F: Flow> Op<F> {
             self.expose_new_auth = true;
         } else {
             self.fail(FailureKind::Misuse, None, None);
+        }
+        self
+    }
+
+    /// The flow asks the key of `signer` for an attestation: refuse it if that key is not restricted, unless
+    /// [`super::dangerous::unrestricted_signer`] is called.
+    pub(crate) fn attested_by(mut self, signer: &Public) -> Self {
+        if !signer.attributes.contains(ObjectAttributes::RESTRICTED) {
+            self.signer = Signer::Unrestricted;
+        }
+        self
+    }
+
+    /// [`super::dangerous::unrestricted_signer`].
+    pub(super) fn allow_unrestricted_signer(mut self) -> Self {
+        if self.handed_out != 0 || self.done {
+            self.fail(FailureKind::Misuse, None, None);
+        } else if self.signer == Signer::Unrestricted {
+            self.signer = Signer::Allowed;
         }
         self
     }
@@ -365,6 +399,9 @@ impl<F: Flow> Op<F> {
 
     /// What the flow's authorizations ask of its sessions, checked before anything is sent.
     fn check_authorizations(&mut self, env: &mut Env<'_>) -> Result<(), Cause> {
+        if self.signer == Signer::Unrestricted {
+            return Err(OperateError::UnrestrictedKey.into());
+        }
         self.check_policy_form()?;
         self.check_session_form()?;
         let cover = match &self.session {

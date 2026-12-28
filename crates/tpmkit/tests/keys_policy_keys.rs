@@ -10,22 +10,26 @@ mod object_vectors;
 mod policy_model;
 mod support;
 
-use key_fixtures::{KEY, area, blob, key_ops, loaded, name_of, signing, storage};
+use key_fixtures::{KEY, area, blob, key_ops, loaded, name_of, signing, storage, template};
 use object_vectors::{creation_evidence, sized};
 use policy_model::{Entity, Fault, Model, RH_OWNER, auth_fail, hash};
 use support::TestCrypto;
 use tpmkit::attest::{AttestLimits, SigScheme};
 use tpmkit::auth::AuthValue;
-use tpmkit::constants::{Alg, CommandCode, SessionType};
+use tpmkit::constants::{Alg, CommandCode, EccCurve, SessionType};
 use tpmkit::handles::{Name, PermanentValueHandle, PersistentHandle};
-use tpmkit::keys::{Cause, KeyLocator, ParentLocator, StoredError, TemplateError, TemplateField};
+use tpmkit::keys::{
+    Cause, KeyLocator, KeyTemplate, ParentLocator, StoredError, TemplateError, TemplateField,
+    TemplateKey,
+};
 use tpmkit::object::Hierarchy;
+use tpmkit::operate::OperateError;
 use tpmkit::operation::{
     Auth, CertifyKey, FailureKind, LoadKey, Op, PolicyAssertion, PolicyPlan, Protection,
     SessionPlan, WithLoadedKey,
 };
 use tpmkit::session::{AuthTarget, Bind, Salt, SessionError, StartParameters};
-use tpmkit::structs::ObjectAttributes;
+use tpmkit::structs::{EccScheme, ObjectAttributes};
 
 const SECRET: &[u8] = b"secret-marker-7Qd";
 const AT: u32 = 0x8100_0001;
@@ -44,6 +48,13 @@ fn start(session_type: SessionType) -> StartParameters<'static> {
         bind: Bind::None,
         salt: Salt::None,
     }
+}
+
+fn attesting() -> KeyTemplate {
+    template(TemplateKey::EccAttest {
+        curve: EccCurve::NIST_P256,
+        scheme: EccScheme::Ecdsa { hash: Alg::SHA256 },
+    })
 }
 
 fn plan() -> PolicyPlan<'static> {
@@ -110,7 +121,7 @@ fn certify_with_a_policy_session_and_a_second_authorization_is_refused_unsent() 
         nonce_len: 32,
         protection: Protection::AuthorizationOnly,
     };
-    let (object, signer) = (loaded(0x8000_0010, &signing()), loaded(KEY, &signing()));
+    let (object, signer) = (loaded(0x8000_0010, &signing()), loaded(KEY, &attesting()));
     for (auths, with_hmac) in [
         ([policy, password], false),
         ([password, policy], false),
@@ -138,6 +149,32 @@ fn certify_with_a_policy_session_and_a_second_authorization_is_refused_unsent() 
         );
         assert_eq!(m.codes(), []);
     }
+}
+
+/// Not even the policy session is started for a quote by a key that is not restricted.
+#[test]
+fn a_policy_authorized_quote_by_an_unrestricted_key_is_refused_unsent() {
+    let secret = AuthValue::from_raw(SECRET);
+    let op = key_ops()
+        .quote(
+            &loaded(KEY, &signing()),
+            b"nonce",
+            ECDSA,
+            &[],
+            &AttestLimits::unbounded(),
+            Auth::Policy {
+                auth_value: Some(&secret),
+            },
+        )
+        .unwrap()
+        .in_policy_session(&plan());
+    let mut m = Model::new();
+    let failed = drive!(&mut m, op).unwrap_err().failure;
+    assert_eq!(
+        failed.kind,
+        FailureKind::Command(Cause::Operate(OperateError::UnrestrictedKey))
+    );
+    assert_eq!(m.codes(), []);
 }
 
 /// The refusal is of the command the policy session would authorize, not of every command of the operation.

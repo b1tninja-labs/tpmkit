@@ -25,6 +25,11 @@ keys have their own templates (`TemplateKey::RsaStorage`, `EccStorage`). Nothing
 (`TemplateKey::RsaAttest`, `EccAttest`) with `KeyOps::quote` and `KeyOps::certify` (4.9; certify with two passwords, not
 with sessions); `Capabilities::check_template` for a caller that asks before a create.
 
+**Owner decision (2026-12-27): attestation asks for a restricted key.** `KeyOps::quote` and `KeyOps::certify` refuse a
+signing key with `restricted` CLEAR before anything is sent (`OperateError::UnrestrictedKey`): it signs any digest, so
+its attestations prove nothing (P1 §31.2). `operation::dangerous::unrestricted_signer(op)` opts in. The raw commands
+`QuoteRegisters` and `CertifyKey` take handles only and check no attribute.
+
 ## 0. What was read, and from what
 
 The `tcg_*` tools of `primarysource` were not loaded in this session. The text was read from the extracted corpus the

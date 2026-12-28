@@ -21,10 +21,12 @@ use tpmkit::auth::AuthValue;
 use tpmkit::commands::PcrSelection;
 use tpmkit::constants::{Alg, CommandCode, EccCurve, SessionType};
 use tpmkit::crypto::Crypto;
-use tpmkit::handles::{Handle, PublicAreaInput};
-use tpmkit::keys::{Cause, Error, Key, KeyTemplate, LoadedKey, TemplateError, TemplateKey};
+use tpmkit::handles::{Handle, PersistentHandle, PublicAreaInput};
+use tpmkit::keys::{
+    Cause, Error, Key, KeyLocator, KeyTemplate, LoadedKey, TemplateError, TemplateKey,
+};
 use tpmkit::operate::{OperateError, SignScheme};
-use tpmkit::operation::{Auth, FailureKind, Protection, SessionPlan, SignedAttestation};
+use tpmkit::operation::{Auth, FailureKind, Protection, SessionPlan, SignedAttestation, dangerous};
 use tpmkit::session::{AuthTarget, Bind, Salt, SessionError, StartParameters};
 use tpmkit::structs::{EccScheme, ObjectAttributes, RsaScheme, Signature};
 
@@ -468,4 +470,130 @@ fn certify_is_not_done_with_one_session_and_nothing_is_sent() {
         );
         assert_eq!(t.sent(), Vec::<Vec<u8>>::new());
     }
+}
+
+fn unrestricted() -> LoadedKey {
+    loaded(SIGNER, &signing())
+}
+
+fn unrestricted_refusal() -> FailureKind {
+    FailureKind::Command(Cause::Operate(OperateError::UnrestrictedKey))
+}
+
+#[test]
+fn an_unrestricted_signing_key_is_refused_before_anything_is_sent() {
+    let password = AuthValue::from_raw(b"pw");
+    let auths = [Auth::Password(&password), Auth::Password(&password)];
+    let hmac = Auth::Hmac {
+        auth_value: &password,
+        target: AuthTarget::OtherEntity,
+    };
+    let plan = SessionPlan {
+        start: StartParameters {
+            session_type: SessionType::HMAC,
+            auth_hash: Alg::SHA256,
+            bind: Bind::None,
+            salt: Salt::Supplied {
+                key: Handle(0x8100_0001),
+                salt: &[5; 32],
+                encrypted: &[1],
+            },
+        },
+        nonce_len: 32,
+        protection: Protection::AuthorizationOnly,
+    };
+    let quote = |auth| {
+        key_ops()
+            .quote(
+                &unrestricted(),
+                NONCE,
+                SigScheme::Null,
+                &[],
+                &limits(),
+                auth,
+            )
+            .unwrap()
+    };
+
+    for op in [
+        quote(Auth::Password(&password)),
+        quote(hmac).in_session(&plan),
+    ] {
+        let mut t = scripted(&[]);
+        let failed = drive(&mut t, op).unwrap_err().failure;
+        assert_eq!(failed.kind, unrestricted_refusal());
+        assert_eq!(t.sent(), Vec::<Vec<u8>>::new());
+    }
+
+    let op = key_ops()
+        .certify(&object(), &unrestricted(), NONCE, ECDSA, &limits(), &auths)
+        .unwrap();
+    let mut t = scripted(&[]);
+    let failed = drive(&mut t, op).unwrap_err().failure;
+    assert_eq!(failed.kind, unrestricted_refusal());
+    assert_eq!(t.sent(), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn a_key_opened_from_a_locator_is_held_to_the_same_rule() {
+    let t = signing();
+    let name = name_of(&area(&t));
+    let open = key_ops()
+        .open_locator(&KeyLocator::Persistent {
+            handle: PersistentHandle::new(0x8100_0007).unwrap(),
+            name,
+        })
+        .unwrap();
+    let mut peer = scripted(&[Ok(read_public_reply(&t, &name))]);
+    let key = drive(&mut peer, open).unwrap().output;
+
+    let password = AuthValue::from_raw(b"");
+    let op = key_ops()
+        .quote(
+            &key,
+            NONCE,
+            SigScheme::Null,
+            &[],
+            &limits(),
+            Auth::Password(&password),
+        )
+        .unwrap();
+    let mut peer = scripted(&[]);
+    let failed = drive(&mut peer, op).unwrap_err().failure;
+    assert_eq!(failed.kind, unrestricted_refusal());
+    assert_eq!(peer.sent(), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn unrestricted_signer_sends_the_quote_and_the_certification() {
+    let password = AuthValue::from_raw(b"pw");
+    let selection = [PcrSelection {
+        hash: Alg::SHA256,
+        select: &SELECT,
+    }];
+    let op = key_ops()
+        .quote(
+            &unrestricted(),
+            NONCE,
+            SigScheme::Null,
+            &selection,
+            &limits(),
+            Auth::Password(&password),
+        )
+        .unwrap();
+    let signed = quote_attest();
+    let mut t = scripted(&[Ok(attest_reply(&signed, &signature(&signed, "000B"), 1))]);
+    let out = drive(&mut t, dangerous::unrestricted_signer(op)).unwrap();
+    assert_eq!(out.output.signed, signed);
+    assert_eq!(CommandCode(word(&t.sent()[0], 6)), CommandCode::QUOTE);
+
+    let auths = [Auth::Password(&password), Auth::Password(&password)];
+    let op = key_ops()
+        .certify(&object(), &unrestricted(), NONCE, ECDSA, &limits(), &auths)
+        .unwrap();
+    let signed = certify_attest();
+    let mut t = scripted(&[Ok(attest_reply(&signed, &signature(&signed, "000B"), 2))]);
+    let out = drive(&mut t, dangerous::unrestricted_signer(op)).unwrap();
+    assert_eq!(out.output.signed, signed);
+    assert_eq!(CommandCode(word(&t.sent()[0], 6)), CommandCode::CERTIFY);
 }

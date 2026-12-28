@@ -141,6 +141,9 @@ fn authorized(key: ObjectHandle, name: Option<&Name>) -> CommandHandle<'_> {
 }
 
 /// `TPM2_Quote`: one authorization, the signing key's (USER role).
+///
+/// It has the key's handle and no more than its Name, so it cannot check that the key is restricted, and an unrestricted
+/// key's quote proves nothing (Part 1 31.2): the caller checks, or uses [`crate::keys::KeyOps::quote`], which does.
 pub struct QuoteRegisters {
     key: ObjectHandle,
     name: Option<Name>,
@@ -234,6 +237,10 @@ impl OperationCommand for QuoteRegisters {
 
 /// `TPM2_Certify`: two authorizations, the certified object's (ADMIN role) then the signing key's (USER role). With
 /// passwords only: one session cannot authorize both.
+///
+/// It has handles and no more than Names, so it cannot check that the signing key is restricted, and an unrestricted
+/// key's certification proves nothing (Part 1 31.2): the caller checks, or uses [`crate::keys::KeyOps::certify`], which
+/// does.
 pub struct CertifyKey {
     object: ObjectHandle,
     object_name: Option<Name>,

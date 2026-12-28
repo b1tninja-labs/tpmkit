@@ -87,6 +87,8 @@ pub enum OperateError {
     NotDecryptKey,
     /// `restricted` is SET where it must be CLEAR.
     RestrictedKey,
+    /// `restricted` is CLEAR on the key asked for an attestation ([`crate::operation::dangerous::unrestricted_signer`]).
+    UnrestrictedKey,
     /// `x509sign` is SET: the key may not be used by `TPM2_Sign`.
     X509SignKey,
     /// A restricted signing key was given the NULL ticket.
@@ -192,6 +194,9 @@ impl fmt::Display for OperateError {
             Self::NotSigningKey => f.write_str("the key's sign attribute is clear"),
             Self::NotDecryptKey => f.write_str("the key's decrypt attribute is clear"),
             Self::RestrictedKey => f.write_str("the key is restricted"),
+            Self::UnrestrictedKey => {
+                f.write_str("the signing key is not restricted: its attestations prove nothing")
+            }
             Self::X509SignKey => f.write_str("the key is for X.509 signing only"),
             Self::RestrictedKeyNeedsTicket => {
                 f.write_str("a restricted signing key needs a hash-check ticket")

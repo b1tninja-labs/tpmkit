@@ -336,6 +336,9 @@ code, for `keys/capability.rs`.
 
 ## Attestation keys, returned public areas, quote and certify as operations (read 2026-12-27, Rev 01.59)
 
+Owner decision, not a TPM rule: the key operations refuse an unrestricted signing key unless the caller opts in
+(Part 1 31.2 gives the reason; Part 3 18.1 lets the TPM take one).
+
 From `tcg_read` of `tpm2-r159-part1`, `-part2` and `-part3` (the collection marks 01.59 superseded; it is the D2
 baseline), for `keys/template.rs`, `keys/attest.rs` and `operation/attest_commands.rs`. Text extraction, no page images;
 errata 1.8 not searched again for this.
