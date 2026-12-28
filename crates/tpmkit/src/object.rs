@@ -59,7 +59,7 @@ use crate::structs::{
 /// The public exponent an RSA `exponent` of zero stands for (Part 2 12.2.3.5): 2^16 + 1.
 pub const RSA_DEFAULT_EXPONENT: u32 = (1 << 16) + 1;
 
-/// Every bound the commands of this module need, supplied by the caller. There is no `Default`.
+/// Every bound the commands of this module need, supplied by the caller. `Default` is [`ObjectLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectLimits {
     /// Framing, PCR selection (`pcr_banks`, `pcr_select`) and `TPM2B_DIGEST` (`digest_size`) bounds.
@@ -70,6 +70,13 @@ pub struct ObjectLimits {
     pub data: Limit,
     /// The size field of a `TPM2B_CREATION_DATA`.
     pub creation_data: Limit,
+}
+
+/// [`ObjectLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for ObjectLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl ObjectLimits {

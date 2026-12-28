@@ -33,7 +33,8 @@ pub enum Protection {
 }
 
 /// An HMAC session an operation starts, uses and flushes, given to [`super::Op::in_session`],
-/// [`super::Op::in_second_session`] or [`super::Op::with_encryption_session`]. There is no `Default`.
+/// [`super::Op::in_second_session`] or [`super::Op::with_encryption_session`]. [`SessionPlan::encrypted`] is the
+/// usual one.
 ///
 /// **Which session does what.** The k-th [`Auth::Hmac`] of a command is made by the k-th of `in_session` and
 /// `in_second_session`; a session appears only once in a command (Part 1 18.6), so a command with two of them
@@ -79,6 +80,27 @@ pub struct SessionPlan<'a> {
     pub nonce_len: usize,
     /// What the session does besides authorizing.
     pub protection: Protection,
+}
+
+impl SessionPlan<'static> {
+    /// An unsalted, unbound HMAC session over SHA-256 with a 32-octet `nonceCaller` and AES-128-CFB parameter
+    /// encryption under [`ParameterKnobs::default`]. What that does and does not protect is said at [`SessionPlan`].
+    #[must_use]
+    pub fn encrypted() -> Self {
+        Self {
+            start: StartParameters {
+                session_type: SessionType::HMAC,
+                auth_hash: Alg::SHA256,
+                bind: Bind::None,
+                salt: Salt::None,
+            },
+            nonce_len: 32,
+            protection: Protection::Parameters {
+                symmetric: SessionSymmetric::AesCfb { key_bits: 128 },
+                knobs: ParameterKnobs::default(),
+            },
+        }
+    }
 }
 
 /// A [`SessionPlan`] that borrows nothing, kept until the session is started. Has no `Debug`.

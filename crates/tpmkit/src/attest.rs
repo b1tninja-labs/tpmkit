@@ -43,7 +43,8 @@ use crate::marshal::{Limit, MarshalError, Reader, Writer};
 use crate::policy::{PolicyError, pcr_selection_bytes};
 use crate::structs::{ObjectAttributes, Signature, StructError, StructLimits};
 
-/// Every bound this module needs. No `Default`: the specification gives implementation constants for these.
+/// Every bound this module needs. The specification gives implementation constants for these, so `Default` bounds
+/// nothing beyond the wire ([`AttestLimits::unbounded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttestLimits {
     /// Framing, PCR bank and bit map bounds, and `digest_size` for `pcrDigest`.
@@ -56,6 +57,13 @@ pub struct AttestLimits {
     pub name: Limit,
     /// The size of a `TPM2B_DATA`: `qualifyingData` and `extraData`.
     pub data: Limit,
+}
+
+/// [`AttestLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for AttestLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl AttestLimits {

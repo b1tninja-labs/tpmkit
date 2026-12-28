@@ -81,7 +81,7 @@ use crate::operate::{HashCheckTicket, ObjectHandle};
 use crate::pcr::{PcrDigest, PcrError, PcrLimits, PcrTarget, parse_event_response};
 use crate::secret::SecretBytes;
 
-/// Every bound the commands of this module need, supplied by the caller. There is no `Default`.
+/// Every bound the commands of this module need, supplied by the caller. `Default` is [`SymmetricLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SymmetricLimits {
     /// Framing bounds, and `digest_size`: every `TPM2B_DIGEST` of a response (ticket digest included).
@@ -94,6 +94,13 @@ pub struct SymmetricLimits {
     pub iv: Limit,
     /// Number of digests in a `TPML_DIGEST_VALUES` (`HASH_COUNT`, Part 2 Table 110).
     pub digest_values: Limit,
+}
+
+/// [`SymmetricLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for SymmetricLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl SymmetricLimits {

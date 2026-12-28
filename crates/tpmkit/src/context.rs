@@ -26,7 +26,7 @@
 //! # The size ceiling
 //!
 //! The maximum blob size depends on the implementation (Table 219 bounds it by a vendor structure), so the caller gives
-//! the ceiling in [`ContextLimits::blob`] and there is no default. A TPM reports its own maxima as the properties
+//! the ceiling in [`ContextLimits::blob`], which `Default` sets to the widest the wire can express. A TPM reports its own maxima as the properties
 //! `TPM_PT_MAX_OBJECT_CONTEXT` and `TPM_PT_MAX_SESSION_CONTEXT` (Part 2 Table 23). The size is checked before any octet
 //! is copied.
 //!
@@ -50,13 +50,20 @@ use crate::secret::SecretBytes;
 /// The octets of a `TPMS_CONTEXT` before the blob: `sequence`, `savedHandle`, `hierarchy` and the blob's size field.
 const HEADER: usize = 8 + 4 + 4 + 2;
 
-/// Every bound the commands of this module need, supplied by the caller. There is no `Default`.
+/// Every bound the commands of this module need, supplied by the caller. `Default` is [`ContextLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextLimits {
     /// Framing bounds.
     pub framing: FramingLimits,
     /// Size of the `contextBlob` of a saved context.
     pub blob: Limit,
+}
+
+/// [`ContextLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for ContextLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl ContextLimits {

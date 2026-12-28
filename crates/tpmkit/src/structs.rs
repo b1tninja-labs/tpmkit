@@ -23,7 +23,7 @@
 //! | `TPMS_ECC_POINT` | 178 | | `TPMT_SIGNATURE` | 189 |
 //! | `TPM2B_ECC_POINT` | 179 | | `TPMT_ECC_SCHEME`, `TPMT_RSA_SCHEME` | 182, 171 |
 //!
-//! Every size and count bound is a caller [`Limit`] gathered in [`StructLimits`]; the crate has no default and picks no
+//! Every size and count bound is a caller [`Limit`] gathered in [`StructLimits`]; `Default` bounds nothing beyond the wire and the crate picks no
 //! maximum (D11). A zero size where the specification writes `size=` (Tables 150, 179, 201) is never accepted: the
 //! structure behind it has required fields, so reading it fails.
 //!
@@ -56,8 +56,8 @@ use crate::constants::{Alg, AlgKinds, EccCurve};
 use crate::marshal::{Limit, MarshalError, Reader, Writer};
 use crate::secret::SecretBytes;
 
-/// Every size bound of the structures in this module, supplied by the caller. The crate has no default and no built-in
-/// maximum.
+/// Every size bound of the structures in this module, supplied by the caller. The crate has no built-in maximum:
+/// `Default` is [`StructLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StructLimits {
     /// A `TPM2B_DIGEST`: `authPolicy` and the `unique` of a keyed-hash object (the largest digest the TPM makes).
@@ -82,9 +82,16 @@ pub struct StructLimits {
     pub ecc_point: Limit,
 }
 
+/// [`StructLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for StructLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
+}
+
 impl StructLimits {
     /// Every bound set to the widest the wire can express (a `TPM2B_` size is a `u16`), for a caller that has decided
-    /// to bound nothing here. This is the caller's choice made explicit, not a default of the crate.
+    /// to bound nothing here. This is also the `Default`.
     #[must_use]
     pub const fn unbounded() -> Self {
         let any = Limit::at_most(u16::MAX as usize);

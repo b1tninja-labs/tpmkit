@@ -61,7 +61,7 @@ pub const fn hash_digest_size(hash: Alg) -> Option<usize> {
     }
 }
 
-/// Every bound the key operations need, supplied by the caller. No `Default`.
+/// Every bound the key operations need, supplied by the caller. `Default` is [`OperateLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperateLimits {
     /// Framing bounds.
@@ -70,6 +70,25 @@ pub struct OperateLimits {
     pub structs: StructLimits,
     /// The size of a `TPM2B_DATA` (the `label` of `TPM2_RSA_Decrypt`).
     pub data: Limit,
+}
+
+/// [`OperateLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for OperateLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
+}
+
+impl OperateLimits {
+    /// Every bound set to the widest the wire can express: nothing is bounded here beyond that.
+    #[must_use]
+    pub const fn unbounded() -> Self {
+        Self {
+            command: CommandLimits::unbounded(),
+            structs: StructLimits::unbounded(),
+            data: Limit::at_most(u16::MAX as usize),
+        }
+    }
 }
 
 /// Why an operation was refused before sending, or its response could not be used. No variant holds a digest, a

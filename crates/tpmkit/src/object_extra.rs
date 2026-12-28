@@ -51,7 +51,7 @@ use crate::structs::{
     Public, SensitiveCreate, StructLimits, read_tpm2b_private, read_tpm2b_public_raw,
 };
 
-/// Every bound the commands of this module need, supplied by the caller. There is no `Default`.
+/// Every bound the commands of this module need, supplied by the caller. `Default` is [`ExtraLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtraLimits {
     /// The bounds shared with [`crate::object`]. Used here: `command.framing`; `structs.auth` (`newAuth`,
@@ -65,6 +65,13 @@ pub struct ExtraLimits {
     pub rsa_prime: Limit,
     /// A `TPM2B_SYM_KEY` (Table 142).
     pub symmetric_key: Limit,
+}
+
+/// [`ExtraLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for ExtraLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl ExtraLimits {

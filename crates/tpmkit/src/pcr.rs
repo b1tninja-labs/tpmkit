@@ -58,7 +58,7 @@ use crate::secret::SecretBytes;
 /// The largest `eventData` of a `TPM2B_EVENT`: 1,024 octets (Part 2 Table 85; Part 3 22.3).
 pub const EVENT_MAX: usize = 1024;
 
-/// Every bound the commands of this module need, supplied by the caller. There is no `Default`.
+/// Every bound the commands of this module need, supplied by the caller. `Default` is [`PcrLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PcrLimits {
     /// Framing, PCR selection (`pcr_banks`, `pcr_select`) and `TPM2B_DIGEST` (`digest_size`, which also bounds the
@@ -66,6 +66,13 @@ pub struct PcrLimits {
     pub command: CommandLimits,
     /// Number of digests in a `TPML_DIGEST_VALUES` (`HASH_COUNT`, Part 2 Table 110).
     pub digest_values: Limit,
+}
+
+/// [`PcrLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for PcrLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl PcrLimits {

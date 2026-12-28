@@ -53,7 +53,7 @@ use crate::operate::hash_digest_size;
 use crate::pcr::PcrDigest;
 use crate::structs::{Signature, StructError, StructLimits};
 
-/// Every bound this module needs, supplied by the caller. No `Default`.
+/// Every bound this module needs, supplied by the caller. `Default` is [`PlatformLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformLimits {
     /// Framing bounds.
@@ -68,6 +68,13 @@ pub struct PlatformLimits {
     pub data: Limit,
     /// The number of entries in a `TPML_AC_CAPABILITIES` (`MAX_AC_CAPABILITIES`).
     pub ac_outputs: Limit,
+}
+
+/// [`PlatformLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for PlatformLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl PlatformLimits {

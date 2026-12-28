@@ -335,8 +335,8 @@ impl std::error::Error for TpmError {}
 // Limits and errors of the command layer
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Every bound the commands in this module need, supplied by the caller. No `Default`: the specification gives none of
-/// these numbers.
+/// Every bound the commands in this module need, supplied by the caller. The specification gives none of these numbers,
+/// so `Default` bounds nothing beyond the wire ([`CommandLimits::unbounded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandLimits {
     /// Framing bounds (header, parameters, authorization area).
@@ -351,6 +351,13 @@ pub struct CommandLimits {
     pub digest_size: Limit,
     /// Number of elements of a capability list in a response.
     pub list: Limit,
+}
+
+/// [`CommandLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for CommandLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
 }
 
 impl CommandLimits {

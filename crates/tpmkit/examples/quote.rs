@@ -8,16 +8,16 @@
 
 mod common;
 
-use common::{ExampleError, TestCrypto, drive, key_ops, template};
+use common::{ExampleError, TestCrypto, drive};
 use tpmkit::attest::{AttestLimits, QuoteExpectation, SigScheme, SignerCheck, check_quote};
 use tpmkit::auth::AuthValue;
 use tpmkit::commands::{CommandLimits, PcrSelection, pcr_read};
-use tpmkit::constants::{Alg, EccCurve};
+use tpmkit::constants::Alg;
 use tpmkit::crypto::Crypto;
-use tpmkit::keys::{Key, TemplateKey};
+use tpmkit::keys::{Key, KeyOps, KeyTemplate};
 use tpmkit::object::Hierarchy;
 use tpmkit::operation::Auth;
-use tpmkit::structs::{EccScheme, Public, Signature};
+use tpmkit::structs::{Public, Signature};
 use tpmkit::transport::{ScriptedTransport, Transport};
 
 /// Quote PCR 0 of the SHA-256 bank under `nonce`, which the verifier chose. `verify` is given the key's public area,
@@ -31,7 +31,7 @@ pub fn quote_pcr0<T: Transport, C: Crypto>(
     nonce: &[u8],
     verify: impl FnOnce(&Public, &[u8], &Signature) -> bool,
 ) -> Result<(), ExampleError> {
-    let ops = key_ops();
+    let ops = KeyOps::default();
     let empty = AuthValue::from_raw([]);
     let selection = [PcrSelection {
         hash: Alg::SHA256,
@@ -47,55 +47,50 @@ pub fn quote_pcr0<T: Transport, C: Crypto>(
         &mut command,
         &mut response,
         &selection,
-        &CommandLimits::unbounded(),
+        &CommandLimits::default(),
     )
     .map_err(|e| format!("{e:?}"))?;
     let values: Vec<Vec<u8>> = read.digests.iter().map(|d| d.to_vec()).collect();
     let values: Vec<&[u8]> = values.iter().map(Vec::as_slice).collect();
 
-    let attesting = template(TemplateKey::EccAttest {
-        curve: EccCurve::NIST_P256,
-        scheme: EccScheme::Ecdsa { hash: Alg::SHA256 },
-    });
     let mut op = ops.create_primary(
         crypto,
         Hierarchy::Owner,
-        &attesting,
+        &KeyTemplate::attest(),
         &empty,
         Auth::Password(&empty),
     )?;
     let key = drive(transport, crypto, &mut op)?.output.key;
 
-    let checked = (|| {
-        let limits = AttestLimits::unbounded();
-        let mut op = ops.quote(
-            &key,
-            nonce,
-            SigScheme::Null, // the key's own
-            &selection,
-            &limits,
-            Auth::Password(&empty),
-        )?;
-        let quoted = drive(transport, crypto, &mut op)?.output;
-        let expected = QuoteExpectation {
-            qualifying_data: nonce,
-            scheme_hash: Alg::SHA256,
-            selection: &selection,
-            pcr_values: &values,
-            signer: SignerCheck::NotChecked,
-        };
-        check_quote(
-            crypto,
-            &quoted.attestation(),
-            &expected,
-            &limits,
-            |signed, signature| verify(key.public(), signed, signature),
-        )?;
-        Ok::<_, ExampleError>(())
-    })();
-
+    let limits = AttestLimits::default();
+    let mut op = ops.quote(
+        &key,
+        nonce,
+        SigScheme::Null, // the key's own
+        &selection,
+        &limits,
+        Auth::Password(&empty),
+    )?;
+    let quoted = drive(transport, crypto, &mut op);
+    drop(op);
+    // Flushed before the quote is looked at, so that a failure cannot skip it.
     drive(transport, crypto, &mut ops.flush(&key))?;
-    checked
+
+    let expected = QuoteExpectation {
+        qualifying_data: nonce,
+        scheme_hash: Alg::SHA256,
+        selection: &selection,
+        pcr_values: &values,
+        signer: SignerCheck::NotChecked,
+    };
+    check_quote(
+        crypto,
+        &quoted?.output.attestation(),
+        &expected,
+        &limits,
+        |signed, signature| verify(key.public(), signed, signature),
+    )?;
+    Ok(())
 }
 
 fn main() {

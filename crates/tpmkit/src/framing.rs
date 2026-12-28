@@ -103,8 +103,8 @@ impl SessionsTag {
     }
 }
 
-/// Every size and count bound of the framing, supplied by the caller. The crate has no default and no built-in
-/// maximum.
+/// Every size and count bound of the framing, supplied by the caller. The crate has no built-in maximum: `Default`
+/// is [`FramingLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FramingLimits {
     /// The whole command or response, in octets (`commandSize` / `responseSize`).
@@ -122,9 +122,16 @@ pub struct FramingLimits {
     pub hmac: Limit,
 }
 
+/// [`FramingLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for FramingLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
+}
+
 impl FramingLimits {
     /// Every bound set to the widest the wire can express, for a caller that has decided to bound nothing here. This
-    /// is the caller's choice made explicit, not a default of the crate.
+    /// is also the `Default`.
     #[must_use]
     pub const fn unbounded() -> Self {
         Self {

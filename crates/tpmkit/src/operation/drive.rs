@@ -1,8 +1,10 @@
 //! The synchronous driver.
 
+use alloc::vec;
 use core::fmt;
 
 use super::{Completed, Env, Failure, FailureKind, Next, Operation};
+use crate::crypto::Crypto;
 use crate::keys::Error;
 use crate::secret::wipe;
 use crate::transport::Transport;
@@ -13,6 +15,17 @@ pub struct Buffers<'b> {
     pub command: &'b mut [u8],
     /// Where replies are received. A reply that does not fit is a lost exchange.
     pub response: &'b mut [u8],
+}
+
+/// The size of each buffer [`drive`] allocates. A TPM with larger commands or replies needs [`run`].
+pub const BUFFER_SIZE: usize = 4096;
+
+impl<'b> Buffers<'b> {
+    /// Commands are built in `command`, replies received in `response`.
+    #[must_use]
+    pub fn new(command: &'b mut [u8], response: &'b mut [u8]) -> Self {
+        Self { command, response }
+    }
 }
 
 /// Prints the sizes only.
@@ -85,4 +98,22 @@ pub fn run<T: Transport + ?Sized, O: Operation>(
             }
         }
     }
+}
+
+/// [`run`] with [`Env::new`] and two buffers of [`BUFFER_SIZE`] octets of its own, wiped as [`run`] wipes them.
+///
+/// A flush that fails after a success is only in [`Completed::cleanup`].
+///
+/// # Errors
+/// As [`run`].
+#[allow(clippy::result_large_err)]
+pub fn drive<T: Transport + ?Sized, O: Operation>(
+    transport: &mut T,
+    crypto: &mut dyn Crypto,
+    operation: &mut O,
+) -> Result<Completed<O::Output>, RunError<T::Error>> {
+    let mut command = vec![0; BUFFER_SIZE];
+    let mut response = vec![0; BUFFER_SIZE];
+    let buffers = Buffers::new(&mut command, &mut response);
+    run(transport, operation, &mut Env::new(crypto), buffers)
 }

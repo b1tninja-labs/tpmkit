@@ -55,7 +55,7 @@ pub use crate::commands::parse_empty_response;
 /// The most octets `inData` of `TPM2_StirRandom` may have (Part 3 16.2).
 pub const MAX_STIR_RANDOM: usize = 128;
 
-/// Every bound this module needs, supplied by the caller. No `Default`.
+/// Every bound this module needs, supplied by the caller. `Default` is [`UtilityLimits::unbounded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UtilityLimits {
     /// Framing bounds.
@@ -66,6 +66,26 @@ pub struct UtilityLimits {
     pub max_buffer: Limit,
     /// The number of algorithms in a `TPML_ALG`.
     pub algorithms: Limit,
+}
+
+/// [`UtilityLimits::unbounded`]: every bound at the widest the wire can express. Set fields to bound more.
+impl Default for UtilityLimits {
+    fn default() -> Self {
+        Self::unbounded()
+    }
+}
+
+impl UtilityLimits {
+    /// Every bound set to the widest the wire can express: nothing is bounded here beyond that.
+    #[must_use]
+    pub const fn unbounded() -> Self {
+        Self {
+            command: CommandLimits::unbounded(),
+            structs: StructLimits::unbounded(),
+            max_buffer: Limit::at_most(u16::MAX as usize),
+            algorithms: Limit::at_most(usize::MAX),
+        }
+    }
 }
 
 /// Why a command was refused before sending, or its response could not be used. No variant holds random or input

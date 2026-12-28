@@ -6,7 +6,8 @@
 //!
 //! **What stays loaded.** [`KeyOps::create_primary`] and [`KeyOps::load`] leave their key in the TPM when they succeed,
 //! and it is then the caller's to remove with [`KeyOps::flush`]; nothing flushes on `Drop`. They flush it themselves
-//! when they fail. [`KeyOps::with_blob`] loads, uses and flushes in one operation, whatever happens.
+//! when they fail. [`KeyOps::with_blob`] loads, uses and flushes in one operation, whatever happens, and
+//! [`KeyOps::sign_blob`] is that for a signature.
 //!
 //! A password travels in the clear. No operation here sends one that the caller did not name as
 //! [`Auth::Password`]. With [`Auth::Hmac`] and [`Op::in_session`] the authValue that authorizes is not itself sent, and
@@ -42,13 +43,18 @@ use crate::operate::{
 };
 use crate::operation::{
     Auth, Authorized, CommandHandle, CreateKey, CreatePrimary, CreatedKey, CreationRecord,
-    DecryptRsa, EvictObject, FlushObject, KeepLoaded, LoadKey, LoadedObject, Op, OperationCommand,
-    ReadPublic, SensitiveParameters, SharePoint, SignDigest, Single, WithLoadedKey,
+    DecryptRsa, EvictObject, FlushObject, KeepLoaded, LoadAndUse, LoadKey, LoadedObject, Op,
+    OperationCommand, ReadPublic, SensitiveParameters, SharePoint, SignDigest, Single,
+    WithLoadedKey,
 };
 use crate::session::MAX_CPHASH_NAMES;
 use crate::structs::{EccPoint, ObjectAttributes, Public, RsaScheme};
 
-/// The choices every key operation needs. There is no `Default`.
+/// The choices every key operation needs.
+///
+/// `Default` hashes a public area into a Name without its size prefix ([`PublicAreaInput::WithoutSizePrefix`], the
+/// reading of the reference code) and takes [`ObjectLimits::unbounded`] and [`OperateLimits::unbounded`]. The other
+/// reading fails a Name check rather than passing one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyOps {
     /// How a public area is hashed into a Name (see [`PublicAreaInput`]).
@@ -57,6 +63,16 @@ pub struct KeyOps {
     pub object: ObjectLimits,
     /// Bounds of signing, decryption and agreement.
     pub operate: OperateLimits,
+}
+
+impl Default for KeyOps {
+    fn default() -> Self {
+        Self {
+            name_input: PublicAreaInput::WithoutSizePrefix,
+            object: ObjectLimits::unbounded(),
+            operate: OperateLimits::unbounded(),
+        }
+    }
 }
 
 /// The `OperationCommand` methods a key command takes from the command it wraps.
@@ -445,6 +461,52 @@ impl KeyOps {
             expect_name: None,
             then,
             then_auths,
+        }))
+    }
+
+    /// Load `blob` under `parent`, sign `digest` with it and flush it, as one operation: [`KeyOps::with_blob`] with
+    /// the command [`KeyOps::sign`] makes. The key is flushed on success and on failure.
+    ///
+    /// # Errors
+    /// As [`KeyOps::load`] and [`KeyOps::sign`], both before anything is sent.
+    // The command maker is a closure, so the type cannot be given a name.
+    #[allow(clippy::type_complexity)]
+    pub fn sign_blob<'a, K: Key + ?Sized>(
+        &self,
+        parent: &K,
+        blob: &'a KeyBlob,
+        parent_auth: Auth<'a>,
+        digest: &'a [u8],
+        scheme: SignScheme,
+        key_auth: Auth<'a>,
+    ) -> Result<
+        Op<
+            LoadAndUse<
+                'a,
+                LoadBlob,
+                impl FnOnce(TransientHandle, &Name) -> Result<SignDigest<'a>, Cause> + use<'a, K>,
+            >,
+        >,
+        Error,
+    > {
+        let load = self.load_blob(parent, blob)?;
+        let limits = self.operate;
+        let request = move |key| SignRequest {
+            key,
+            public: blob.public(),
+            digest,
+            scheme,
+            ticket: HashCheckTicket::NULL,
+        };
+        // Refused now rather than after the load. The handle is not looked at and the command is dropped.
+        SignDigest::new(request(parent.object_handle()), &limits).map_err(Error::local)?;
+        Ok(Op::new(LoadAndUse {
+            load,
+            parent_auth,
+            then: move |handle: TransientHandle, _: &Name| {
+                SignDigest::new(request(handle.into()), &limits).map_err(Cause::from)
+            },
+            auth: key_auth,
         }))
     }
 

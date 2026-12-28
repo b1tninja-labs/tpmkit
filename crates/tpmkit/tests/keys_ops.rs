@@ -45,10 +45,22 @@ fn failed(e: RunError<TransportError>) -> FailureKind {
     e.failure.kind
 }
 
-/// Create the parent, create a key under it, load it and sign, then flush both. With `one_operation` the load, the sign
-/// and the flush of the key are [`tpmkit::keys::KeyOps::with_blob`]; without, three operations. The parent is the
-/// caller's from `create_primary` on, so the caller flushes it whatever happens after.
-fn flow(t: &mut ScriptedTransport, one_operation: bool) -> Result<Signature, FailureKind> {
+/// How [`flow`] loads the key, signs and flushes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Use {
+    /// Three operations.
+    Apart,
+    /// [`tpmkit::keys::KeyOps::with_blob`].
+    WithBlob,
+    /// [`tpmkit::keys::KeyOps::sign_blob`].
+    SignBlob,
+}
+
+const USES: [Use; 3] = [Use::Apart, Use::WithBlob, Use::SignBlob];
+
+/// Create the parent, create a key under it, load it and sign, then flush both. The parent is the caller's from
+/// `create_primary` on, so the caller flushes it whatever happens after.
+fn flow(t: &mut ScriptedTransport, how: Use) -> Result<Signature, FailureKind> {
     let ops = key_ops();
     let crypto = support::TestCrypto::new();
     let (owner, parent_pw, key_pw) = (
@@ -82,7 +94,19 @@ fn flow(t: &mut ScriptedTransport, one_operation: bool) -> Result<Signature, Fai
             .unwrap(),
         );
         let blob = drive(t, op).map_err(failed)?.output.blob;
-        if one_operation {
+        if how == Use::SignBlob {
+            let op = ops
+                .sign_blob(
+                    &parent,
+                    &blob,
+                    Auth::Password(&parent_pw),
+                    &DIGEST,
+                    SignScheme::Null,
+                    Auth::Password(&key_pw),
+                )
+                .unwrap();
+            Ok(drive(t, op).map_err(failed)?.output)
+        } else if how == Use::WithBlob {
             let public = blob.public();
             let key_auths = [Auth::Password(&key_pw)];
             let op = ops
@@ -136,9 +160,9 @@ fn good_script() -> Vec<Script> {
 
 #[test]
 fn create_parent_create_key_load_sign_flush() {
-    for one_operation in [false, true] {
+    for how in USES {
         let mut t = scripted(&good_script());
-        let signature = flow(&mut t, one_operation).unwrap();
+        let signature = flow(&mut t, how).unwrap();
         let Signature::Ecdsa(s) = signature else {
             panic!("{signature:?}")
         };
@@ -154,7 +178,7 @@ fn create_parent_create_key_load_sign_flush() {
                 (FLUSH, KEY),
                 (FLUSH, PARENT),
             ],
-            "{one_operation}"
+            "{how:?}"
         );
         // Each command carries the password the caller named for it, and only that one.
         for (i, password) in [
@@ -203,18 +227,18 @@ fn a_failure_at_any_step_leaves_nothing_loaded() {
         (3, Err(TransportError::Unavailable), vec![KEY, PARENT]),
         (3, Ok(bad_ack(sign_reply())), vec![KEY, PARENT]),
     ];
-    for one_operation in [false, true] {
+    for how in USES {
         for (n, (step, reply, flushes)) in cases.iter().enumerate() {
             let mut script = good_script();
             script.truncate(*step);
             script.push(reply.clone());
             script.extend(flushes.iter().map(|_| Ok(flushed())));
             let mut t = scripted(&script);
-            assert!(flow(&mut t, one_operation).is_err(), "case {n}");
-            assert_eq!(t.remaining(), 0, "case {n} {one_operation}");
+            assert!(flow(&mut t, how).is_err(), "case {n}");
+            assert_eq!(t.remaining(), 0, "case {n} {how:?}");
             let after = went(&t)[step + 1..].to_vec();
             let expected: Vec<_> = flushes.iter().map(|&h| (FLUSH, h)).collect();
-            assert_eq!(after, expected, "case {n} {one_operation}");
+            assert_eq!(after, expected, "case {n} {how:?}");
         }
     }
 }
@@ -352,6 +376,17 @@ fn a_key_that_does_not_match_the_blob_is_not_used() {
 }
 
 #[test]
+fn sign_blob_refuses_a_digest_of_the_wrong_size_before_anything_is_sent() {
+    let ops = key_ops();
+    let parent = loaded(PARENT, &storage());
+    let blob = blob(&signing());
+    let pw = auth(PARENT_PASSWORD);
+    let auth = Auth::Password(&pw);
+    let refused = ops.sign_blob(&parent, &blob, auth, &DIGEST[1..], SignScheme::Null, auth);
+    assert!(matches!(refused, Err(Error::Local(Cause::Operate(_)))));
+}
+
+#[test]
 fn persist_open_and_evict() {
     let ops = key_ops();
     let key = loaded(KEY, &signing());
@@ -476,7 +511,7 @@ fn rsa_decrypt_and_ecdh_send_the_request_and_return_secrets() {
 }
 
 #[test]
-fn a_key_used_in_one_operation_is_flushed_when_the_use_fails_or_is_refused() {
+fn a_key_used_in_how_is_flushed_when_the_use_fails_or_is_refused() {
     let ops = key_ops();
     let parent = loaded(PARENT, &storage());
     let pw = auth(KEY_PASSWORD);
