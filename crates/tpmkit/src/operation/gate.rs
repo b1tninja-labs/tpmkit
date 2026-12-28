@@ -112,8 +112,15 @@ impl fmt::Display for GateError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for GateError {}
+impl core::error::Error for GateError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Nv(e) => Some(e),
+            Self::Policy(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 impl From<NvError> for GateError {
     fn from(e: NvError) -> Self {

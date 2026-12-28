@@ -265,8 +265,20 @@ impl fmt::Display for AttestError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for AttestError {}
+impl core::error::Error for AttestError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Marshal(e) => Some(e),
+            Self::Struct(e) => Some(e),
+            Self::Framing(e) => Some(e),
+            Self::Response(e) => Some(e),
+            Self::Selection(e) => Some(e),
+            Self::Name(e) => Some(e),
+            Self::Crypto(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Builders

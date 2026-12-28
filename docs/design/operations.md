@@ -422,6 +422,8 @@ pub struct RunError<E> {
     /// The first transport error, if one was the cause or happened during cleanup.
     pub transport: Option<E>,
 }
+// `Display` and `core::error::Error` (source: the `Failure`); `key_error(&self)` and `into_key_error(self)` give the
+// key layer's error.
 
 pub fn run<T: Transport, O: Operation>(
     transport: &mut T,

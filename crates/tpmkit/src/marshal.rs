@@ -133,8 +133,7 @@ impl fmt::Display for MarshalError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for MarshalError {}
+impl core::error::Error for MarshalError {}
 
 /// A cursor over input octets. Every read is bounds checked and advances only on success.
 #[derive(Clone)]

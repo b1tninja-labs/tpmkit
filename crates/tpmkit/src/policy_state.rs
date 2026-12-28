@@ -165,9 +165,8 @@ impl fmt::Display for PolicyStateError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for PolicyStateError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for PolicyStateError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Policy(e) => Some(e),
             _ => None,

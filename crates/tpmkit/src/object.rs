@@ -163,9 +163,8 @@ impl fmt::Display for ObjectError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for ObjectError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for ObjectError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Framing(e) => Some(e),
             Self::Struct(e) => Some(e),

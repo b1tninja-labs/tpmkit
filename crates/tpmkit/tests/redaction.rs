@@ -1376,3 +1376,85 @@ fn a_policy_plan_and_a_policy_password_block_are_never_shown() {
     debug_is_clean(&block);
     debug_is_clean(&session);
 }
+
+/// Every error down the `source` chain, the first included, `Debug` and `Display`.
+#[track_caller]
+fn chain_is_clean(first: &dyn core::error::Error) {
+    let mut next = Some(first);
+    while let Some(e) = next {
+        debug_is_clean(e);
+        assert_clean(&format!("{e}"));
+        next = core::error::Error::source(e);
+    }
+}
+
+#[test]
+fn a_failed_run_never_shows_the_authorization_down_its_source_chain() {
+    let auth = canary_auth();
+    let limits = tpmkit::commands::CommandLimits::unbounded();
+    let ops = tpmkit::keys::KeyOps {
+        name_input: tpmkit::handles::PublicAreaInput::WithoutSizePrefix,
+        object: ObjectLimits::unbounded(),
+        operate: OperateLimits {
+            command: limits,
+            structs: StructLimits::unbounded(),
+            data: Limit::at_most(1024),
+        },
+    };
+    let template = tpmkit::keys::KeyTemplate {
+        key: tpmkit::keys::TemplateKey::EccStorage {
+            curve: EccCurve::NIST_P256,
+        },
+        name_alg: Alg::SHA256,
+        no_da: tpmkit::keys::NoDa::Protected,
+        user_auth: tpmkit::keys::UserAuth::AuthValueOrPolicy,
+        auth_policy: Vec::new(),
+    };
+    // A new authValue that would go unprotected is refused unsent. Then, the password being the canary:
+    // TPM_RC_AUTH_FAIL on the first session, a reply that does not frame, and no reply.
+    let empty = AuthValue::from_raw([]);
+    let refused = [0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x09, 0x8E].to_vec();
+    for (new_auth, reply, sent) in [
+        (&auth, None, 0),
+        (&empty, Some(refused), 1),
+        (&empty, Some(garbled_reply()), 1),
+        (&empty, None, 1),
+    ] {
+        let mut transport = ScriptedTransport::new();
+        if let Some(reply) = reply {
+            transport.push_reply(reply);
+        }
+        let mut crypto = TestCrypto::new();
+        let mut operation = ops
+            .create_primary(
+                &crypto,
+                Hierarchy::Owner,
+                &template,
+                new_auth,
+                tpmkit::operation::Auth::Password(&auth),
+            )
+            .unwrap();
+        let mut env = tpmkit::operation::Env {
+            crypto: &mut crypto,
+            limits: &limits,
+            knobs: tpmkit::operation::OperationKnobs {
+                session: SessionKnobs {
+                    kdf_bind_auth: AuthTrim::Strip,
+                    empty_key_hmac: EmptyKeyHmac::Compute,
+                },
+                after_lost_exchange: tpmkit::operation::AfterLost::FlushKnown,
+            },
+        };
+        let (mut command, mut response) = ([0; 1024], [0; 1024]);
+        let buffers = tpmkit::operation::Buffers {
+            command: &mut command,
+            response: &mut response,
+        };
+        let failed =
+            tpmkit::operation::run(&mut transport, &mut operation, &mut env, buffers).unwrap_err();
+        assert_eq!(transport.sent().len(), sent, "{failed}");
+        error_is_clean(&failed);
+        chain_is_clean(&failed);
+        chain_is_clean(&failed.key_error().unwrap());
+    }
+}

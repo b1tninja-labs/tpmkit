@@ -107,8 +107,7 @@ impl fmt::Display for CryptoError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for CryptoError {}
+impl core::error::Error for CryptoError {}
 
 /// What a caller supplies. Every method is a pure function of its arguments except [`Crypto::random`].
 ///

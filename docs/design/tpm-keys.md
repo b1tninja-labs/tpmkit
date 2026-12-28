@@ -143,7 +143,7 @@ trait Operation {
 ### 2.2 `no_std`, alloc, sync, async (proposal, owner decision D2 and D8)
 
 - The core is `#![no_std]` with `alloc` (decided, D2, 2026-12-17): `extern crate alloc` is unconditional, a default `std`
-  feature only adds `std::error::Error`, and `keys` follows. The command layer returns owned, `alloc`-backed values;
+  feature only adds `std::error::Error` (unconditional `core::error::Error` impls since), and `keys` follows. The command layer returns owned, `alloc`-backed values;
   the `..._into(&mut [u8])` forms and the separate `alloc` feature first proposed here were not built.
 - Public keys, signatures and shared secrets are bounded by caller limits today (`ObjectLimits`, `OperateLimits`,
   `StructLimits`). The compile-time ceiling is decided (D11, 2026-12-17: a `Ceilings` struct with named profiles) and

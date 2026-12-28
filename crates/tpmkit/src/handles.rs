@@ -214,8 +214,7 @@ impl fmt::Display for HandleKindError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for HandleKindError {}
+impl core::error::Error for HandleKindError {}
 
 macro_rules! handle_kind {
     ($(#[$meta:meta])* $ty:ident, $kind:ident) => {
@@ -561,8 +560,14 @@ impl fmt::Display for NameError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for NameError {}
+impl core::error::Error for NameError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Crypto(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 impl From<CryptoError> for NameError {
     fn from(e: CryptoError) -> Self {

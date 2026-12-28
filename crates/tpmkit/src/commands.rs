@@ -328,8 +328,7 @@ impl fmt::Display for TpmError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for TpmError {}
+impl core::error::Error for TpmError {}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Limits and errors of the command layer
@@ -446,13 +445,13 @@ impl fmt::Display for ResponseError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for ResponseError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for ResponseError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Framing(e) => Some(e),
             Self::Marshal(e) => Some(e),
             Self::Tpm(e) => Some(e),
+            Self::Auth(e) => Some(e),
             _ => None,
         }
     }
@@ -485,8 +484,16 @@ impl<E: fmt::Debug> fmt::Display for CommandError<E> {
     }
 }
 
-#[cfg(feature = "std")]
-impl<E: fmt::Debug> std::error::Error for CommandError<E> {}
+impl<E: fmt::Debug> core::error::Error for CommandError<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Build(e) => Some(e),
+            Self::Response(e) => Some(e),
+            // `E` is only `Debug`: match on the variant to reach it.
+            Self::Transport(_) => None,
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Response plumbing

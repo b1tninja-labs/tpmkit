@@ -37,8 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut response,
         StartupType::CLEAR,
         &CommandLimits::unbounded(),
-    )
-    .map_err(|e| format!("{e:?}"))?;
+    )?;
     println!("started; `transport` now takes any command or operation of tpmkit");
     Ok(())
 }

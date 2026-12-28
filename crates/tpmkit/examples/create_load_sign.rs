@@ -26,7 +26,10 @@ pub fn create_load_sign<T: Transport, C: Crypto>(
     transport: &mut T,
     crypto: &mut C,
     digest: &[u8; 32],
-) -> Result<(KeyBlob, Signature), ExampleError> {
+) -> Result<(KeyBlob, Signature), ExampleError>
+where
+    T::Error: 'static,
+{
     let ops = key_ops();
     let empty = AuthValue::from_raw([]);
 

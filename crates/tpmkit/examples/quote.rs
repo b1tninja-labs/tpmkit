@@ -30,7 +30,10 @@ pub fn quote_pcr0<T: Transport, C: Crypto>(
     crypto: &mut C,
     nonce: &[u8],
     verify: impl FnOnce(&Public, &[u8], &Signature) -> bool,
-) -> Result<(), ExampleError> {
+) -> Result<(), ExampleError>
+where
+    T::Error: 'static,
+{
     let ops = key_ops();
     let empty = AuthValue::from_raw([]);
     let selection = [PcrSelection {
@@ -48,8 +51,7 @@ pub fn quote_pcr0<T: Transport, C: Crypto>(
         &mut response,
         &selection,
         &CommandLimits::unbounded(),
-    )
-    .map_err(|e| format!("{e:?}"))?;
+    )?;
     let values: Vec<Vec<u8>> = read.digests.iter().map(|d| d.to_vec()).collect();
     let values: Vec<&[u8]> = values.iter().map(Vec::as_slice).collect();
 

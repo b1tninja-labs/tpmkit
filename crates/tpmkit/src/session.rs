@@ -405,8 +405,18 @@ impl fmt::Display for SessionError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for SessionError {}
+impl core::error::Error for SessionError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Crypto(e) => Some(e),
+            Self::Framing(e) => Some(e),
+            Self::Marshal(e) => Some(e),
+            Self::Tpm(e) => Some(e),
+            Self::SessionHandle(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Constant-time comparison, digests

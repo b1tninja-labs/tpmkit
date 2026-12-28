@@ -112,9 +112,8 @@ impl fmt::Display for ContextError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for ContextError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for ContextError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Framing(e) => Some(e),
             Self::Marshal(e) => Some(e),

@@ -109,5 +109,4 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
     }
 }
 
-#[cfg(feature = "std")]
-impl<E: fmt::Debug> std::error::Error for Error<E> {}
+impl<E: fmt::Debug> core::error::Error for Error<E> {}

@@ -75,8 +75,7 @@ impl fmt::Display for TransportError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for TransportError {}
+impl core::error::Error for TransportError {}
 
 /// An in-memory transport for tests: replays queued replies in order and records every command.
 ///
