@@ -13,6 +13,7 @@ use core::convert::Infallible;
 use core::fmt;
 
 use super::template::TemplateError;
+use crate::attest::AttestError;
 use crate::auth::AuthValueError;
 use crate::commands::{CommandError, ResponseError, TpmError};
 use crate::constants::{Alg, EccCurve, ResponseCode};
@@ -87,6 +88,8 @@ pub enum StoredError {
     ParentMismatch,
     /// The key at hand is not the one the locator describes.
     KeyMismatch,
+    /// The locator does not name a persistent handle: it holds a blob.
+    NotPersistent,
 }
 
 /// The module error behind [`Error::Malformed`] or [`Error::Local`].
@@ -121,6 +124,8 @@ pub enum Cause {
     Stored(StoredError),
     /// A key template, or an authValue for it.
     Template(TemplateError),
+    /// A quote or a certification: the command or what its reply claims.
+    Attest(AttestError),
 }
 
 macro_rules! cause_from {
@@ -146,7 +151,8 @@ cause_from!(
     AuthValueError => Passphrase,
     CryptoError => Crypto,
     StoredError => Stored,
-    TemplateError => Template
+    TemplateError => Template,
+    AttestError => Attest
 );
 
 impl Cause {
@@ -157,6 +163,7 @@ impl Cause {
             | Self::Object(ObjectError::Response(ResponseError::Tpm(e)))
             | Self::Operate(OperateError::Response(ResponseError::Tpm(e)))
             | Self::Utility(UtilityError::Response(ResponseError::Tpm(e)))
+            | Self::Attest(AttestError::Response(ResponseError::Tpm(e)))
             | Self::Session(SessionError::Tpm(e)) => Some(e),
             _ => None,
         }
@@ -170,6 +177,7 @@ impl Cause {
                 | Self::Name(NameError::Crypto(_))
                 | Self::Object(ObjectError::Name(NameError::Crypto(_)))
                 | Self::Session(SessionError::Crypto(_))
+                | Self::Attest(AttestError::Crypto(_))
         )
     }
 }
@@ -305,6 +313,7 @@ impl fmt::Display for StoredError {
             Self::NoParent => f.write_str("the locator names no parent"),
             Self::ParentMismatch => f.write_str("the parent is not the one the locator recorded"),
             Self::KeyMismatch => f.write_str("the key is not the one the locator describes"),
+            Self::NotPersistent => f.write_str("the locator names no persistent handle"),
         }
     }
 }
@@ -326,6 +335,7 @@ impl fmt::Display for Cause {
             Self::Crypto(e) => e.fmt(f),
             Self::Stored(e) => e.fmt(f),
             Self::Template(e) => e.fmt(f),
+            Self::Attest(e) => e.fmt(f),
         }
     }
 }

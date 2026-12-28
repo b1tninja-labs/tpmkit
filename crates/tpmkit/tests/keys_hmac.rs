@@ -24,7 +24,7 @@ use tpmkit::crypto::{CFB_SEGMENT_FULL_BLOCK, CryptoError};
 use tpmkit::framing::SuccessResponse;
 use tpmkit::handles::Name;
 use tpmkit::handles::{Handle, TransientHandle};
-use tpmkit::keys::{Cause, Key, KeyBlob, LoadedKey};
+use tpmkit::keys::{Cause, CreateChildKey, Key, KeyBlob, LoadedKey};
 use tpmkit::marshal::MarshalError;
 use tpmkit::object::Creation;
 use tpmkit::object::{Hierarchy, Provision};
@@ -899,7 +899,7 @@ fn create_under(
     parent: &LoadedKey,
     new: &[u8],
     with: Auth<'static>,
-) -> Op<Authorized<'static, CreateKey>> {
+) -> Op<Authorized<'static, CreateChildKey>> {
     key_ops()
         .create_key(&TestCrypto::new(), parent, &signing(), &auth(new), with)
         .unwrap()

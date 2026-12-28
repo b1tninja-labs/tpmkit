@@ -7,8 +7,12 @@
 //! key, never two of these. The TPM refuses such a key under a parent that has `fixedTPM` CLEAR. A storage key has
 //! `restricted` and `decrypt` SET, the NULL scheme and the fixed symmetric algorithm AES with a
 //! [`STORAGE_SYMMETRIC_KEY_BITS`]-bit key in CFB mode, which protects its children. A storage key made under another
-//! storage key must have that parent's `nameAlg` (Part 3 12.1). Restricted signing keys and keys that take their secret
-//! from the caller are not made here: build a [`Public`] for those.
+//! storage key must have that parent's `nameAlg` (Part 3 12.1). An attestation key is a restricted signing key:
+//! `restricted` and `sign` SET, `decrypt` CLEAR, a scheme that names its hash (Part 3 18.1) and no symmetric algorithm.
+//! Keys that take their secret from the caller are not made here: build a [`Public`] for those.
+//!
+//! What the TPM returns for a created key differs from the template only in `unique` (Part 1 27.2, Part 3 12.1); the
+//! create operations refuse a reply that differs elsewhere ([`TemplateError::Returned`]).
 //!
 //! The rules checked here are those of TCG TPM 2.0 Library Rev 01.59 Part 1 19.6.4 and 23.2, Part 2 8.3, 11.1.7 and 12.2.3, Part 3 12.1
 //! and the Part 4 routines `AdjustAuthSize`, `CreateChecks`, `PublicAttributesValidation` and `SchemeChecks`
@@ -94,6 +98,36 @@ pub enum TemplateKey {
         /// `curveID`.
         curve: EccCurve,
     },
+    /// A restricted RSA signing key, for quotes and certifications. The scheme is `Rsassa` or `Rsapss`.
+    RsaAttest {
+        /// `keyBits`.
+        key_bits: u16,
+        /// The signing scheme, which each use must keep.
+        scheme: RsaScheme,
+    },
+    /// A restricted ECC signing key, for quotes and certifications. The scheme is `Ecdsa`, the one ECC signature this
+    /// library reads in an attestation.
+    EccAttest {
+        /// `curveID`.
+        curve: EccCurve,
+        /// The signing scheme, which each use must keep.
+        scheme: EccScheme,
+    },
+}
+
+/// The part of a returned public area that is not the template's. `unique` is the TPM's to fill and is not compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateField {
+    /// `type`.
+    Type,
+    /// `nameAlg`.
+    NameAlg,
+    /// `objectAttributes`.
+    Attributes,
+    /// `authPolicy`.
+    AuthPolicy,
+    /// `parameters`.
+    Parameters,
 }
 
 /// Why a template, or an authValue for it, is refused before anything is sent.
@@ -122,6 +156,8 @@ pub enum TemplateError {
         /// Digest size of `nameAlg`.
         digest_size: usize,
     },
+    /// The public area a TPM returned for a new key differs from the template asked for in more than `unique`.
+    Returned(TemplateField),
 }
 
 impl fmt::Display for TemplateError {
@@ -138,6 +174,10 @@ impl fmt::Display for TemplateError {
             Self::AuthValueSize { len, digest_size } => write!(
                 f,
                 "an authValue of {len} octets exceeds the {digest_size}-octet digest"
+            ),
+            Self::Returned(field) => write!(
+                f,
+                "the returned public area differs from the template in {field:?}"
             ),
         }
     }
@@ -224,6 +264,20 @@ impl KeyTemplate {
                 (STORAGE, parent(rsa(key_bits, RsaScheme::Null)))
             }
             TemplateKey::EccStorage { curve } => (STORAGE, parent(ecc(curve, EccScheme::Null))),
+            TemplateKey::RsaAttest { key_bits, scheme } => {
+                let (RsaScheme::Rsassa { hash } | RsaScheme::Rsapss { hash }) = scheme else {
+                    return Err(wrong_scheme());
+                };
+                check_hash(Some(hash))?;
+                (ATTESTATION, rsa(key_bits, scheme))
+            }
+            TemplateKey::EccAttest { curve, scheme } => {
+                let EccScheme::Ecdsa { hash } = scheme else {
+                    return Err(wrong_scheme());
+                };
+                check_hash(Some(hash))?;
+                (ATTESTATION, ecc(curve, scheme))
+            }
         };
 
         let mut attributes = ObjectAttributes(
@@ -320,6 +374,45 @@ fn check_hash(hash: Option<Alg>) -> Result<(), Error> {
 }
 
 const STORAGE: u32 = ObjectAttributes::RESTRICTED | ObjectAttributes::DECRYPT;
+const ATTESTATION: u32 = ObjectAttributes::RESTRICTED | ObjectAttributes::SIGN_ENCRYPT;
+
+/// Whether `returned` is `requested` but for `unique`.
+pub(super) fn check_returned(requested: &Public, returned: &Public) -> Result<(), TemplateError> {
+    let (same_type, same_parameters) = match (&requested.body, &returned.body) {
+        (PublicBody::Rsa { parameters: a, .. }, PublicBody::Rsa { parameters: b, .. }) => {
+            (true, a == b)
+        }
+        (PublicBody::Ecc { parameters: a, .. }, PublicBody::Ecc { parameters: b, .. }) => {
+            (true, a == b)
+        }
+        (
+            PublicBody::KeyedHash { parameters: a, .. },
+            PublicBody::KeyedHash { parameters: b, .. },
+        ) => (true, a == b),
+        _ => (false, false),
+    };
+    for (same, field) in [
+        (same_type, TemplateField::Type),
+        (
+            requested.name_alg == returned.name_alg,
+            TemplateField::NameAlg,
+        ),
+        (
+            requested.attributes == returned.attributes,
+            TemplateField::Attributes,
+        ),
+        (
+            requested.auth_policy == returned.auth_policy,
+            TemplateField::AuthPolicy,
+        ),
+        (same_parameters, TemplateField::Parameters),
+    ] {
+        if !same {
+            return Err(TemplateError::Returned(field));
+        }
+    }
+    Ok(())
+}
 
 /// `body` with the symmetric algorithm a parent needs.
 fn parent(mut body: PublicBody) -> PublicBody {

@@ -350,6 +350,16 @@ impl<F: Flow> Op<F> {
         if all().next().is_none() {
             return Err(SessionError::AuthorizationForm);
         }
+        // One session may appear only once in a command (Part 1 18.6), and there is one.
+        if let Some(count) = self
+            .steps
+            .authorizations()
+            .iter()
+            .map(|a| a.len())
+            .find(|&n| n > 1)
+        {
+            return Err(SessionError::SessionCount { count });
+        }
         for auth in all() {
             match auth {
                 Auth::Password(_) => return Err(SessionError::AuthorizationForm),
