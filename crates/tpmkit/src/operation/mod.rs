@@ -10,10 +10,11 @@
 //!    finds what is left in the TPM in [`Operation::live`].
 //!
 //! This part of the design is built: password authorization and one HMAC session ([`Op::in_session`], with parameter
-//! encryption), in [`Single`], [`Authorized`] and [`WithLoadedKey`], with the commands of [`crate::object`] and, for
-//! signing, decryption and key agreement, of [`crate::operate`]. Policy sessions, a session of the caller's carried
-//! across operations, a separate encryption session and two authorizations in one command are not. The operations of
-//! the key layer are made by [`crate::keys::KeyOps`].
+//! encryption), in [`Single`], [`Authorized`], [`WithLoadedKey`] and [`Guarded`], with the commands of [`crate::object`]
+//! and, for signing, decryption and key agreement, of [`crate::operate`], and `TPM2_Quote` and `TPM2_Certify` of
+//! [`crate::attest`]. Two authorizations in one command are two passwords: with a session they are refused, since one
+//! session may appear only once in a command. Policy sessions, a session of the caller's carried across operations and a
+//! separate encryption session are not built. The operations of the key layer are made by [`crate::keys::KeyOps`].
 //!
 //! With a session the order is: `TPM2_StartAuthSession`, the flow's commands, and the flushes. The session is closed
 //! by its last command when that succeeds (`continueSession` CLEAR) and flushed otherwise. What an unsalted, unbound
@@ -28,10 +29,12 @@
 //! party on the path can forge any code. It speaks of the TPM-wide counter only. Nothing here has been run against a
 //! TPM or a simulator.
 
+mod attest_commands;
 pub mod dangerous;
 mod drive;
 mod exec;
 mod flows;
+mod guarded;
 mod object_commands;
 mod op;
 mod operate_commands;
@@ -41,9 +44,11 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::fmt;
 
+pub use attest_commands::{CertifyKey, QuoteRegisters, SignedAttestation};
 pub use drive::{Buffers, RunError, run};
 pub use exec::{Auth, CommandHandle, OperationCommand, SensitiveParameters};
 pub use flows::{Authorized, KeepLoaded, LoadedObject, Single, WithLoadedKey};
+pub use guarded::Guarded;
 pub use object_commands::{
     CreateKey, CreatePrimary, CreatedKey, CreatedPrimary, CreationRecord, EvictObject, FlushObject,
     LoadKey, ReadPublic, ReadPublicArea,

@@ -22,7 +22,7 @@
 use core::fmt;
 
 use super::error::{Cause, Error, StoredError};
-use super::template::KeyTemplate;
+use super::template::{KeyTemplate, check_returned};
 use super::types::{Key, KeyBlob, KeyPublic, LoadedKey, PersistentKey};
 use crate::auth::AuthValue;
 use crate::commands::CommandLimits;
@@ -32,16 +32,16 @@ use crate::framing::SuccessResponse;
 use crate::handles::{Name, PersistentHandle, PublicAreaInput, TransientHandle};
 use crate::marshal::MarshalError;
 use crate::object::{
-    Creation, ExportedPublicKey, Hierarchy, ObjectError, ObjectLimits, Provision,
+    Creation, ExportedPublicKey, Hierarchy, ObjectError, ObjectHandle, ObjectLimits, Provision,
     PublicKeyComponents,
 };
 use crate::operate::{
     EcdhRequest, HashCheckTicket, OperateLimits, RsaDecryptRequest, SignRequest, SignScheme,
 };
 use crate::operation::{
-    Auth, Authorized, CommandHandle, CreateKey, CreatePrimary, CreationRecord, DecryptRsa,
-    EvictObject, FlushObject, KeepLoaded, LoadKey, LoadedObject, Op, OperationCommand, ReadPublic,
-    SensitiveParameters, SharePoint, SignDigest, Single, WithLoadedKey,
+    Auth, Authorized, CommandHandle, CreateKey, CreatePrimary, CreatedKey, CreationRecord,
+    DecryptRsa, EvictObject, FlushObject, KeepLoaded, LoadKey, LoadedObject, Op, OperationCommand,
+    ReadPublic, SensitiveParameters, SharePoint, SignDigest, Single, WithLoadedKey,
 };
 use crate::session::MAX_CPHASH_NAMES;
 use crate::structs::{EccPoint, ObjectAttributes, Public, RsaScheme};
@@ -119,10 +119,35 @@ impl LoadedObject for LoadedKey {
     }
 }
 
+/// `TPM2_Create` whose reply is checked against the template. Made by [`KeyOps::create_key`].
+#[derive(Debug)]
+pub struct CreateChildKey {
+    inner: CreateKey,
+    requested: Public,
+}
+
+impl OperationCommand for CreateChildKey {
+    type Reply = CreatedKey;
+
+    delegate!();
+
+    fn parse_reply(
+        &self,
+        response: &SuccessResponse<'_>,
+        crypto: &dyn Crypto,
+        limits: &CommandLimits,
+    ) -> Result<CreatedKey, Cause> {
+        let reply = self.inner.parse_reply(response, crypto, limits)?;
+        check_returned(&self.requested, reply.blob.public())?;
+        Ok(reply)
+    }
+}
+
 /// `TPM2_CreatePrimary` whose reply is a [`PrimaryKey`]. Made by [`KeyOps::create_primary`].
 #[derive(Debug)]
 pub struct CreatePrimaryKey {
     inner: CreatePrimary,
+    requested: Public,
     name_input: PublicAreaInput,
     limits: ObjectLimits,
 }
@@ -146,6 +171,7 @@ impl OperationCommand for CreatePrimaryKey {
             self.name_input,
             &self.limits,
         )?;
+        check_returned(&self.requested, public.public())?;
         Ok(PrimaryKey {
             key: LoadedKey::new(reply.handle, public),
             creation: reply.creation,
@@ -252,7 +278,7 @@ impl OperationCommand for OpenKey {
 }
 
 /// A parent is a restricted decryption key (Part 1 23.2). Refusing anything else here spares an authorization attempt.
-fn require_parent(public: &Public) -> Result<(), Error> {
+pub(super) fn require_parent(public: &Public) -> Result<(), Error> {
     let a = public.attributes;
     if a.contains(ObjectAttributes::RESTRICTED)
         && a.contains(ObjectAttributes::DECRYPT)
@@ -305,6 +331,7 @@ impl KeyOps {
             command: CreatePrimaryKey {
                 inner: CreatePrimary::new(hierarchy, &creation, &self.object)
                     .map_err(Error::local)?,
+                requested: public,
                 name_input: self.name_input,
                 limits: self.object,
             },
@@ -325,7 +352,7 @@ impl KeyOps {
         template: &KeyTemplate,
         new_auth: &AuthValue,
         parent_auth: Auth<'a>,
-    ) -> Result<Op<Authorized<'a, CreateKey>>, Error> {
+    ) -> Result<Op<Authorized<'a, CreateChildKey>>, Error> {
         require_parent(parent.public())?;
         let public = template.public(crypto)?;
         let sensitive = template.sensitive(crypto, new_auth)?;
@@ -335,20 +362,38 @@ impl KeyOps {
             outside_info: &[],
             creation_pcr: &[],
         };
+        let inner = CreateKey::new(parent.object_handle(), &creation, &self.object)
+            .map_err(Error::local)?
+            .with_name(*parent.name());
         Ok(Op::new(Authorized {
-            command: CreateKey::new(parent.object_handle(), &creation, &self.object)
-                .map_err(Error::local)?
-                .with_name(*parent.name()),
+            command: CreateChildKey {
+                inner,
+                requested: public,
+            },
             auth: parent_auth,
         }))
     }
 
-    fn load_blob<K: Key + ?Sized>(&self, parent: &K, blob: &KeyBlob) -> Result<LoadBlob, Error> {
+    pub(super) fn load_blob<K: Key + ?Sized>(
+        &self,
+        parent: &K,
+        blob: &KeyBlob,
+    ) -> Result<LoadBlob, Error> {
         require_parent(parent.public())?;
+        self.load_blob_at(parent.object_handle(), *parent.name(), blob)
+    }
+
+    /// [`KeyOps::load_blob`] for a parent whose public area has not been looked at.
+    pub(super) fn load_blob_at(
+        &self,
+        parent: ObjectHandle,
+        name: Name,
+        blob: &KeyBlob,
+    ) -> Result<LoadBlob, Error> {
         Ok(LoadBlob {
-            inner: LoadKey::new(parent.object_handle(), blob, &self.object)
+            inner: LoadKey::new(parent, blob, &self.object)
                 .map_err(Error::local)?
-                .with_name(*parent.name()),
+                .with_name(name),
             area: blob.public_area().to_vec(),
             name_input: self.name_input,
             limits: self.object,

@@ -17,8 +17,13 @@ number exists it is in the TCG text, not in this file.
 **Built since (2026-12-25).** The password form of sections 4 and 5 is in `src/keys/` (`KeyOps`) on
 `src/operation/`, and the command layer under them covers every Part 3 command
 (`tests/command_coverage.rs`). Names differ from the sketches: `open` is
-`KeyOps::open`, `public` is `keys::public_key`, `quote` and `capabilities` are not `KeyOps` methods. Storage (parent)
+`KeyOps::open`, `public` is `keys::public_key`, `capabilities` is not a `KeyOps` method. Storage (parent)
 keys have their own templates (`TemplateKey::RsaStorage`, `EccStorage`). Nothing has run against a TPM.
+
+**Built since (2026-12-27).** A locator drives loading and opening (`load_locator`, `load_under_persistent`,
+`open_locator`); the public area a create returns is held to the template; attestation key templates
+(`TemplateKey::RsaAttest`, `EccAttest`) with `KeyOps::quote` and `KeyOps::certify` (4.9; certify with two passwords, not
+with sessions); `Capabilities::check_template` for a caller that asks before a create.
 
 ## 0. What was read, and from what
 

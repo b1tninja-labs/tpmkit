@@ -12,12 +12,13 @@
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 
-use super::{Error, Unsupported};
+use super::{Error, KeyTemplate, Unsupported};
 use crate::commands::{
     CapabilityList, CommandLimits, ResponseError, build_get_capability,
     parse_get_capability_response,
 };
 use crate::constants::{Alg, Capability, EccCurve};
+use crate::crypto::Crypto;
 use crate::marshal::{Limit, MarshalError, Reader};
 use crate::structs::{
     EccScheme, KdfScheme, KeyedHashScheme, Public, PublicBody, RsaScheme, SymDefObject,
@@ -58,6 +59,19 @@ impl Capabilities {
         self.curves
             .binary_search_by_key(&curve.raw(), |c| c.raw())
             .is_ok()
+    }
+
+    /// [`Capabilities::check`] on the public template of `template`, for a caller that asks before it creates a key.
+    /// The create operations do not ask by themselves. What `check` does not cover is not covered here either.
+    ///
+    /// # Errors
+    /// The refusals of [`KeyTemplate::public`], then those of [`Capabilities::check`].
+    pub fn check_template<C: Crypto + ?Sized>(
+        &self,
+        crypto: &C,
+        template: &KeyTemplate,
+    ) -> Result<(), Error> {
+        self.check(&template.public(crypto)?)
     }
 
     /// Check that the TPM reported every algorithm and the curve that `public` names: the object type, `nameAlg`, the

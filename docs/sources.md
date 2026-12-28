@@ -333,6 +333,24 @@ code, for `keys/capability.rs`.
   ascending order from the property; the table has no entry for `TPM_ALG_NULL`, so the check does not require one.
   That is the reference code, not a statement about any TPM.
 
+## Attestation keys, returned public areas, quote and certify as operations (read 2026-12-27, Rev 01.59)
+
+From `tcg_read` of `tpm2-r159-part1`, `-part2` and `-part3` (the collection marks 01.59 superseded; it is the D2
+baseline), for `keys/template.rs`, `keys/attest.rs` and `operation/attest_commands.rs`. Text extraction, no page images;
+errata 1.8 not searched again for this.
+
+- Part 1 27.2 and Part 3 12.1: `unique` is the only field in which the created public area differs from the template.
+  Part 3 24.1: the constraints on a primary's template are those of `TPM2_Create`.
+- Part 2 8.3.3.10 to 8.3.3.12; Tables 195 to 197 (12.2.3.4 to 12.2.3.6, as layout text): a restricted signing key has
+  `decrypt` CLEAR, symmetric NULL, KDF NULL and a signing scheme (RSA: RSASSA or RSAPSS). Allowing only ECDSA for ECC is
+  this library's choice.
+- Part 3 18.1, 18.2 (Table 86), 18.4 (Table 90): `TPM_RC_KEY` without `sign`; the key's scheme or the call's; two
+  authorizations for Certify, `objectHandle` (ADMIN) then `signHandle` (USER).
+- Part 1 31.1 says a restricted signing key gets `TPM_RC_SCHEME` unless `inScheme` is NULL; Part 3 18.1 allows the key's
+  own scheme. The library sends what the caller says and refuses only a different scheme. Not settled here.
+- Part 1 18.6: an HMAC or policy session occurs only once in an authorization area, so two HMAC authorizations take two
+  sessions, which operations do not have.
+
 ## Unsalted sessions and what parameter encryption is worth (read 2026-12-25, Rev 01.59)
 
 For `crates/tpmkit/src/operation/session.rs`, from `tcg_read` and the text extraction of the pinned Part 1
