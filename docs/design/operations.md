@@ -1,7 +1,7 @@
 # Operation values: the sans-I/O state machine
 
-Written 2026-12-25. A design, not code: nothing here is built or compiled, and the `ROADMAP.md` row "Operation values
-(sans-I/O)" stays `[open]`. It refines the sketch in `tpm-keys.md` 2.1 and uses what exists in `transport.rs`,
+Written 2026-12-25 as a design, before the code; the `ROADMAP.md` row "Operation values (sans-I/O)" is now `[ok]`, and
+what was built, and where it differs, is listed below. It refines the sketch in `tpm-keys.md` 2.1 and uses what exists in `transport.rs`,
 `framing.rs`, `commands.rs`, `auth.rs`, `session.rs` and `policy.rs`.
 
 Built since, the same day (`src/operation/`): sections 1 to 3, 5 (password only), 6 (`Single`, `WithLoadedKey`,
@@ -140,7 +140,7 @@ pub enum LeftBehind { Refused(TpmError), Lost, BadReply, NotAttempted }
 - A loaded transient object is always flushed by the operation that loaded it, unless the caller asked to keep it
   (`KeepLoaded`), in which case it moves to `Completed`.
 - A flush takes no sessions and carries the handle as a parameter with the no-sessions tag (`tpm-keys.md` 15), so it
-  cannot consume an authorization attempt. No flush builder exists yet; its table is read in the PDF when built.
+  cannot consume an authorization attempt. The builder is `ObjectCommand::flush` (`object.rs`).
 
 ### 2.2 Poisoned sessions
 
@@ -154,8 +154,8 @@ pub enum LeftBehind { Refused(TpmError), Lost, BadReply, NotAttempted }
   caller owns it.
 - A failure before the command leaves (second authorizer fails, `build_command` reports `OutputFull`) must not poison.
   `session.rs` has no way to do that: `authorize` leaves the session `Awaiting` and the only exit is `abandon`.
-  Needed: `HmacSession::retract(&mut self)`, `Awaiting` to `Ready`, documented as valid only when the command was never
-  handed to a transport.
+  The design asked for `HmacSession::retract(&mut self)`, `Awaiting` to `Ready`; it was not built and was not needed,
+  since no session outlives its operation (above).
 
 ## 3. Outcome and attempt accounting
 
@@ -425,7 +425,8 @@ If a flush succeeds after a failure, the failure reported is still the first one
 
 ## 8. Tests that would fail on regression
 
-`tests/keys_operation.rs` replaces the stub. Peer: `ScriptedTransport` with constructed replies and the `tests/support`
+`tests/keys_operation.rs` replaced the stub; the table is the plan, and the test names there and in `tests/keys_hmac.rs`
+differ from it. Peer: `ScriptedTransport` with constructed replies and the `tests/support`
 crypto backend; HMAC replies are recomputed in the test. No result here is a statement about a TPM.
 
 | Test | Asserts | Break it must catch |
@@ -453,6 +454,9 @@ are what turn the inferences of section 3 and the handle-freeing behaviour into 
 
 ## 9. Changes this asks of existing code
 
+As asked on 2026-12-25. Since: the flush builder, the empty-reply parse, the crate-visible wipe and the parameter
+encryption nonces exist; `retract` was not needed; policy start and authorization are not built.
+
 1. `session.rs`: `retract`; later, policy start and authorization, and extra nonces for parameter encryption.
 2. A flush command builder and empty-reply parse.
 3. `secret.rs`: crate-visible wipe of a caller buffer.
@@ -460,6 +464,9 @@ are what turn the inferences of section 3 and the handle-freeing behaviour into 
    `check_password_response` (which then reports index 0; `Exec` must rewrite it).
 
 ## 10. Open decisions for the owner
+
+No owner decision is recorded on these. The code takes the designed choice for O4, O5 and O7, makes O1 a knob
+(`AfterLost`), takes the caller's `StartParameters` for O6, and ships `KeepLoaded` without `Tpm<T>` for O8.
 
 - **O1.** After a lost exchange, flush the known handles over the same transport, or only report them. A stream
   transport may hand a late reply to the flush (`tpmkit-sim` poisons itself for this reason; other transports may not).

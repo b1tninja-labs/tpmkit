@@ -1,6 +1,7 @@
 # Command inventory: TPM 2.0 Library Part 3 coverage
 
-Written 2026-12-25 for the ROADMAP row "Command coverage". Baseline: TCG TPM 2.0 Library Rev 01.59 with errata 1.8 (D2).
+Written 2026-12-25 for the ROADMAP row "Command coverage". `crates/tpmkit/tests/command_coverage.rs` reads the Inventory
+table below: a command added or removed here must be added or removed there. Baseline: TCG TPM 2.0 Library Rev 01.59 with errata 1.8 (D2).
 State is as read on that day: `main` at `f0b9ccd`, a merge of `attest.rs` (Quote, Certify) staged there with conflicts still open, and the sibling worktrees' uncommitted files.
 
 ## Totals
