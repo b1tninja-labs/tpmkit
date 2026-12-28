@@ -59,11 +59,17 @@ impl<G: OperationCommand, C: OperationCommand> Steps for GuardedState<'_, G, C> 
     fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
         self.command.sends_new_auth_value()
             && match self.auth {
-                Auth::Password(_) => true,
+                // Parameter encryption through a policy session is not built.
+                Auth::Password(_) | Auth::Policy { .. } => true,
                 Auth::Hmac { auth_value, .. } => {
                     !cover.is_some_and(|c| c.conceals(&self.command, auth_value))
                 }
             }
+    }
+
+    /// The session is started after the guard passed: just before the command it authorizes.
+    fn uses_policy(&self) -> bool {
+        self.passed && self.reply.is_none() && matches!(self.auth, Auth::Policy { .. })
     }
 
     fn prepare(

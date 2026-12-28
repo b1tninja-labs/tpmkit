@@ -36,7 +36,8 @@
 //! Built: an HMAC session (unbound, bound, salted, salted and bound) that authorizes commands and checks responses, and
 //! parameter encryption through such sessions (below). The salt comes from the caller as a pair, the recovered `salt` and
 //! the `encryptedSalt` octets for the wire; producing that pair (RSA-OAEP, ECDH and KDFe) is **not** in this slice. Not
-//! built, each a typed [`Unsupported`]: policy and trial sessions and the audit attributes.
+//! built here, each a typed [`Unsupported`]: the audit attributes. Policy and trial sessions are started and used
+//! through [`PolicyStart`] and [`PolicyAuthSession`].
 //!
 //! # Parameter encryption (Part 1 21.1 to 21.3, 19.6.3.4, 19.6.5; Part 2 Tables 32, 137, 138, 140)
 //!
@@ -156,6 +157,10 @@ mod attr {
 // Errors
 // ---------------------------------------------------------------------------------------------------------------------
 
+mod policy_use;
+
+pub use policy_use::{PolicyAuthSession, PolicyAuthorization, PolicyStart, PolicyUse};
+
 /// What this slice does not build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -165,7 +170,7 @@ pub enum Unsupported {
     ParameterEncryption,
     /// An audit attribute (`audit`, `auditExclusive`, `auditReset`).
     Audit,
-    /// A session type other than `TPM_SE_HMAC`.
+    /// A session type the function does not take.
     SessionType(SessionType),
 }
 
@@ -765,11 +770,45 @@ impl fmt::Debug for Salt<'_> {
     }
 }
 
+impl Bind<'_> {
+    pub(crate) fn reborrow(&self) -> Bind<'_> {
+        match *self {
+            Self::None => Bind::None,
+            Self::Entity {
+                handle,
+                name,
+                auth_value,
+            } => Bind::Entity {
+                handle,
+                name,
+                auth_value,
+            },
+        }
+    }
+}
+
+impl Salt<'_> {
+    pub(crate) fn reborrow(&self) -> Salt<'_> {
+        match *self {
+            Self::None => Salt::None,
+            Self::Supplied {
+                key,
+                salt,
+                encrypted,
+            } => Salt::Supplied {
+                key,
+                salt,
+                encrypted,
+            },
+        }
+    }
+}
+
 /// What `TPM2_StartAuthSession` is asked for. The `symmetric` parameter is `TPM_ALG_NULL` unless
 /// [`SessionStart::with_symmetric`] says otherwise.
 #[derive(Debug)]
 pub struct StartParameters<'a> {
-    /// `sessionType`; only `TPM_SE_HMAC` is built.
+    /// `sessionType`: `TPM_SE_HMAC` for [`SessionStart`], a policy or trial type for [`PolicyStart`].
     pub session_type: SessionType,
     /// `authHash`: the session hash.
     pub auth_hash: Alg,
@@ -855,6 +894,16 @@ impl SessionStart {
                 params.session_type,
             )));
         }
+        Self::prepare(crypto, knobs, params, nonce_len)
+    }
+
+    /// [`Self::new`] for any session type: the caller has checked it.
+    fn prepare<C: Crypto + ?Sized>(
+        crypto: &mut C,
+        knobs: SessionKnobs,
+        params: &StartParameters<'_>,
+        nonce_len: usize,
+    ) -> Result<Self, SessionError> {
         let digest = size_of_digest(crypto, params.auth_hash)?;
         if nonce_len < MIN_START_NONCE {
             return Err(SessionError::NonceTooShort { len: nonce_len });
@@ -968,18 +1017,14 @@ impl SessionStart {
         )?)
     }
 
-    /// Parse the response and, on success, derive the session key and return the session.
-    ///
-    /// # Errors
-    /// [`SessionError::Tpm`] for a non-success code, [`SessionError::Framing`], [`SessionError::Marshal`],
-    /// [`SessionError::SessionHandle`] for a handle that is not an HMAC session, [`SessionError::ResponseNonceSize`] for a `nonceTPM` whose size is not
-    /// that of `nonceCaller`, [`SessionError::Crypto`].
-    pub fn finish<C: Crypto + ?Sized>(
-        self,
+    /// The handle, `nonceTPM` and session key that the response to this command gives.
+    fn answered<C: Crypto + ?Sized, H>(
+        &self,
         crypto: &C,
         response: &[u8],
         limits: &CommandLimits,
-    ) -> Result<HmacSession, SessionError> {
+        kind: fn(u32) -> Result<H, HandleKindError>,
+    ) -> Result<(H, Vec<u8>, SecretBytes), SessionError> {
         let ok = match parse_response(response, 1, &limits.framing)? {
             Response::Error(e) => {
                 TpmError::check(e.code)?;
@@ -995,7 +1040,7 @@ impl SessionStart {
             needed: 4,
             available: 0,
         })?;
-        let handle = HmacSessionHandle::new(raw).map_err(SessionError::SessionHandle)?;
+        let handle = kind(raw).map_err(SessionError::SessionHandle)?;
         let mut r = Reader::new(ok.parameters);
         let nonce_tpm = r.tpm2b(limits.framing.nonce)?.to_vec();
         r.finish()?;
@@ -1021,6 +1066,23 @@ impl SessionStart {
                 )?
             }
         };
+        Ok((handle, nonce_tpm, session_key))
+    }
+
+    /// Parse the response and, on success, derive the session key and return the session.
+    ///
+    /// # Errors
+    /// [`SessionError::Tpm`] for a non-success code, [`SessionError::Framing`], [`SessionError::Marshal`],
+    /// [`SessionError::SessionHandle`] for a handle that is not an HMAC session, [`SessionError::ResponseNonceSize`] for a `nonceTPM` whose size is not
+    /// that of `nonceCaller`, [`SessionError::Crypto`].
+    pub fn finish<C: Crypto + ?Sized>(
+        self,
+        crypto: &C,
+        response: &[u8],
+        limits: &CommandLimits,
+    ) -> Result<HmacSession, SessionError> {
+        let (handle, nonce_tpm, session_key) =
+            self.answered(crypto, response, limits, HmacSessionHandle::new)?;
         Ok(HmacSession {
             handle,
             alg: self.alg,

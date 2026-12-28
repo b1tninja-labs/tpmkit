@@ -998,6 +998,8 @@ fn key_blobs_and_locators_are_never_shown() {
 /// value that is not an authValue, session key, salt, seed or anything that can carry one.
 const PUBLIC_OCTETS: &[(&str, &str)] = &[
     ("SessionStart", "nonce_caller, encrypted_salt"), // sent in the clear or encrypted to the TPM key
+    ("PolicyAssertion", "policy_ref, pcr_digest, Or"), // sent in the clear: a reference and digests
+    ("PolicyPlan", "auth_policy"),                    // a policy digest, public in the area
     ("PcrDigestInput", "Values, Digest"),             // PCR values
     ("EccPoint", "x, y"), // a public point; a shared-secret point must not be returned in this type
     ("PublicBody", "unique, unique"), // the public area
@@ -1083,6 +1085,11 @@ const SECRET_HOLDERS: &[&str] = &[
     "Auth",
     "OwnedStart", // private, derives no Debug; an operation holding one is rendered below
     "Request",    // private, derives no Debug; borrows the authValue for one command
+    "OwnedAuth",  // private, derives no Debug
+    "Pending",    // the policy session's own, private, derives no Debug
+    "PolicyAuthSession",
+    "PolicyAuthorization",
+    "PolicyUse",
 ];
 
 struct Item {
@@ -1302,4 +1309,70 @@ fn the_session_of_an_operation_is_never_shown() {
         auth_value: &auth,
         target: AuthTarget::OtherEntity,
     });
+}
+
+#[test]
+fn a_policy_plan_and_a_policy_password_block_are_never_shown() {
+    let auth = canary_auth();
+    let assertions = [tpmkit::operation::PolicyAssertion::Secret {
+        auth_handle: Handle(0x4000_0001),
+        name: None,
+        auth: tpmkit::operation::Auth::Password(&auth),
+        policy_ref: &[],
+    }];
+    let plan = tpmkit::operation::PolicyPlan {
+        start: StartParameters {
+            session_type: SessionType::POLICY,
+            auth_hash: Alg::SHA256,
+            bind: Bind::Entity {
+                handle: Handle(0x8000_0001),
+                name: Name::from_handle(PcrHandle::from_index(0).unwrap()),
+                auth_value: &auth,
+            },
+            salt: Salt::Supplied {
+                key: Handle(0x8100_0001),
+                salt: CANARY,
+                encrypted: &[1],
+            },
+        },
+        nonce_len: 16,
+        assertions: &assertions,
+        auth_policy: None,
+        check_digest: false,
+    };
+    debug_is_clean(&plan);
+    debug_is_clean(&tpmkit::operation::Auth::Policy {
+        auth_value: Some(&auth),
+    });
+    debug_is_clean(&tpmkit::session::PolicyUse::Password(&auth));
+
+    // a started session, and the block whose `hmac` is the authValue
+    let mut crypto = TestCrypto::new();
+    let knobs = tpmkit::session::SessionKnobs {
+        kdf_bind_auth: tpmkit::session::AuthTrim::Strip,
+        empty_key_hmac: tpmkit::session::EmptyKeyHmac::Compute,
+    };
+    let start = tpmkit::session::PolicyStart::new(&mut crypto, knobs, &plan.start, 16).unwrap();
+    debug_is_clean(&start);
+    let mut reply = [0x80, 0x01, 0, 0, 0, 32, 0, 0, 0, 0, 3, 0, 0, 0, 0, 16].to_vec();
+    reply.extend([7; 16]);
+    let limits = tpmkit::commands::CommandLimits::unbounded();
+    let mut session = start.finish(&crypto, &reply, &limits).unwrap();
+    debug_is_clean(&session);
+    let command = tpmkit::session::CommandParts {
+        code: tpmkit::constants::CommandCode::SIGN,
+        names: &[],
+        parameters: CANARY,
+    };
+    let block = session
+        .authorize(
+            &mut crypto,
+            &command,
+            tpmkit::session::PolicyUse::Password(&auth),
+            16,
+        )
+        .unwrap();
+    assert_ne!(block.block().hmac.len(), 0);
+    debug_is_clean(&block);
+    debug_is_clean(&session);
 }

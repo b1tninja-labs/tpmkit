@@ -9,12 +9,20 @@
 //! 3. There is no I/O, no executor and no flush on `Drop`: a caller that drops an operation before [`Next::Done`]
 //!    finds what is left in the TPM in [`Operation::live`].
 //!
-//! This part of the design is built: password authorization and one HMAC session ([`Op::in_session`], with parameter
-//! encryption), in [`Single`], [`Authorized`], [`WithLoadedKey`] and [`Guarded`], with the commands of [`crate::object`]
-//! and, for signing, decryption and key agreement, of [`crate::operate`], and `TPM2_Quote` and `TPM2_Certify` of
-//! [`crate::attest`]. Two authorizations in one command are two passwords: with a session they are refused, since one
-//! session may appear only once in a command. Policy sessions, a session of the caller's carried across operations and a
-//! separate encryption session are not built. The operations of the key layer are made by [`crate::keys::KeyOps`].
+//! This part of the design is built: password authorization, one HMAC session ([`Op::in_session`], with parameter
+//! encryption) and one policy session ([`Op::in_policy_session`], with its assertions), in [`Single`], [`Authorized`],
+//! [`WithLoadedKey`] and [`Guarded`], with the commands of [`crate::object`] and, for signing, decryption and key
+//! agreement, of [`crate::operate`], and `TPM2_Quote` and `TPM2_Certify` of [`crate::attest`]. The operations of the key
+//! layer are made by [`crate::keys::KeyOps`].
+//!
+//! A command with two authorizations takes two passwords. With an HMAC session planned it is refused before anything is
+//! sent, since one session may appear only once in a command; so is one that the policy session would authorize in part,
+//! a form that is not built. A session of the caller's carried across operations and a separate encryption session are
+//! not built either.
+//!
+//! A policy session is started just before the command that uses it: `TPM2_StartAuthSession`, one command for each
+//! assertion, `TPM2_PolicyGetDigest` when asked, and the command. It is flushed on every path where a success did not
+//! close it.
 //!
 //! With a session the order is: `TPM2_StartAuthSession`, the flow's commands, and the flushes. The session is closed
 //! by its last command when that succeeds (`continueSession` CLEAR) and flushed otherwise. What an unsalted, unbound
@@ -38,6 +46,7 @@ mod guarded;
 mod object_commands;
 mod op;
 mod operate_commands;
+mod policy;
 mod session;
 
 use alloc::vec::Vec;
@@ -55,6 +64,7 @@ pub use object_commands::{
 };
 pub use op::Op;
 pub use operate_commands::{DecryptRsa, SharePoint, SignDigest};
+pub use policy::{PolicyAssertion, PolicyPlan, TrialDigest};
 pub use session::{Protection, SessionPlan};
 
 use crate::commands::{CommandLimits, ResponseError, TpmError};

@@ -125,11 +125,16 @@ impl<'a> Given<'a> {
 fn exposes<C: OperationCommand>(command: &C, auths: &[Auth<'_>], cover: Option<Cover>) -> bool {
     command.sends_new_auth_value()
         && auths.iter().any(|auth| match auth {
-            Auth::Password(_) => true,
+            // Parameter encryption through a policy session is not built.
+            Auth::Password(_) | Auth::Policy { .. } => true,
             Auth::Hmac { auth_value, .. } => {
                 !cover.is_some_and(|c| c.conceals(command, auth_value))
             }
         })
+}
+
+fn by_policy(auths: &[Auth<'_>]) -> bool {
+    auths.iter().any(|a| matches!(a, Auth::Policy { .. }))
 }
 
 /// [`Single`] or [`Authorized`] under way.
@@ -148,6 +153,10 @@ impl<C: OperationCommand> Steps for SingleState<'_, C> {
 
     fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
         self.reply.is_none() && exposes(&self.command, self.auths.get(), cover)
+    }
+
+    fn uses_policy(&self) -> bool {
+        self.reply.is_none() && by_policy(self.auths.get())
     }
 
     fn prepare(
@@ -234,6 +243,14 @@ where
     /// Only the load is made yet. The command `then` makes is asked about when it is.
     fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
         exposes(&self.load, &[self.parent_auth], cover)
+    }
+
+    fn uses_policy(&self) -> bool {
+        match self.stage {
+            Stage::Load(_) => by_policy(&[self.parent_auth]),
+            Stage::Loaded(..) => by_policy(self.then_auths),
+            Stage::Use(_) | Stage::Finished(_) | Stage::Over => false,
+        }
     }
 
     fn prepare(

@@ -3,7 +3,8 @@
 //! What a key is ([`LoadedKey`], [`PersistentKey`], [`KeyBlob`]), how a caller finds it again ([`KeyLocator`]), how a
 //! failure is classified ([`Error`]) and what can be done with a key ([`KeyOps`]). The commands are those of
 //! [`crate::object`] and [`crate::operate`], run as the operations of [`crate::operation`]; password or HMAC
-//! authorization, no policy sessions. `TPM2_Quote` and `TPM2_Certify` are those of [`crate::attest`].
+//! authorization. A policy session ([`crate::operation::Op::in_policy_session`]) is tested with [`KeyOps`] only where
+//! `tests/keys_policy.rs` does so. `TPM2_Quote` and `TPM2_Certify` are those of [`crate::attest`].
 
 mod attest;
 mod capability;

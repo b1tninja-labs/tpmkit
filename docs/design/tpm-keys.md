@@ -364,7 +364,8 @@ enum Authorization<'a> {
 **Built since (2026-12-25).** `KeyOps` takes `Auth::Hmac`, with `Op::in_session`; `Protection::Parameters` encrypts the
 new authValue of `create_primary` and `create_key`, the digest of `sign`, and the replies of `rsa_decrypt` and `ecdh`.
 The salt is the caller's pair. What an unsalted, unbound session protects is said at `operation::SessionPlan`
-(Part 1 19.6.14, 21.1). Policy sessions are not built. Never run against a TPM.
+(Part 1 19.6.14, 21.1). Policy sessions were built 2026-12-27 (`docs/design/operations.md` 5.1), with no parameter
+encryption through them. Never run against a TPM.
 
 **A new authValue (owner decision, 2026-12-27).** `create_primary` and `create_key` with a new authValue that is not
 empty are refused before anything is sent, with `SessionError::UnprotectedNewAuth`, unless it goes encrypted under a
@@ -521,8 +522,9 @@ What TCG text says (all P1, read in 01.38 and unchanged in 01.59 apart from sect
   A PIN Fail index must have `NO_DA` SET; a PIN index has `AUTHWRITE` CLEAR with one of the platform, owner or policy write
   attributes, does not authorize before it is written, and cannot be a bind object (01.59 P3 `NV_DefineSpace`, P1 37.2).
   Reaching it needs `TPM2_NV_DefineSpace`, `TPM2_NV_Write` (P1 §37.2.6.6) and `TPM2_PolicySecret` in a policy session
-  (read, section 12). The NV commands and the `PolicySecret` digest are built (`nv.rs`, `policy.rs`); the `PolicySecret`
-  wire command, the start and use of a policy session and the gate are not; the "attempt-limited gate" row is `[open]`.
+  (read, section 12). The NV commands, the `PolicySecret` command and the start and use of a policy session are built
+  (2026-12-27, never run against a TPM); the gate that puts them together is not; the "attempt-limited gate" row is
+  `[open]`.
 
 So three designs for what the card's retry counter *is*:
 

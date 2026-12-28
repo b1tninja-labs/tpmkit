@@ -129,6 +129,12 @@ pub enum PolicyError {
         /// other (and the sizes differ).
         first_difference: Option<usize>,
     },
+    /// The digest the assertions give is not the `authPolicy` the caller said the entity has.
+    AuthPolicyMismatch,
+    /// The assertions ask for the authValue (`TPM2_PolicyAuthValue`, `TPM2_PolicyPassword`) and none was given.
+    AuthValueRequired,
+    /// An authValue was given and no assertion asks for it, so the TPM would not check it.
+    AuthValueNotUsed,
     /// A structure did not marshal within its limits.
     Marshal(MarshalError),
     /// A command did not frame.
@@ -199,6 +205,11 @@ impl fmt::Display for PolicyError {
                 f,
                 "the TPM's policyDigest ({tpm_len} octets) differs from the client's ({client_len} octets), first difference at {first_difference:?}"
             ),
+            Self::AuthPolicyMismatch => {
+                f.write_str("the assertions do not give the entity's authPolicy")
+            }
+            Self::AuthValueRequired => f.write_str("the policy asks for the authValue"),
+            Self::AuthValueNotUsed => f.write_str("the policy does not ask for the authValue"),
             Self::Marshal(e) => e.fmt(f),
             Self::Framing(e) => e.fmt(f),
             Self::Response(e) => e.fmt(f),
