@@ -367,3 +367,20 @@ For `crates/tpmkit/src/operation/session.rs`, from `tcg_read` and the text extra
   authValue` for a session that also authorizes; encryption before `cpHash` and `rpHash`; the methods are malleable and
   the HMAC is what catches a change.
 
+## Attempt-limited gate (read 2026-12-27, Rev 01.59)
+
+For `crates/tpmkit/src/operation/gate.rs` and `tests/policy_model`, from `tcg_read` of `tpm2-r159-part1`, `-part2`,
+`-part3` and `-part4-code` (text extraction, no page images). Errata not searched again.
+
+- Part 1 37.2 (NV Index types; 37.2.6.6 PIN Index; 37.2.8): a PIN Fail Index holds `pinCount` and `pinLimit`, is changed
+  by `TPM2_NV_Write` or by use of its authValue, does not authorize before it is written or once `pinCount` reaches
+  `pinLimit`, is reset by a success and is not affected by the TPM's global dictionary attack protection.
+- Part 2 13.2 Table 212 (`TPM_NT_PIN_FAIL` is 8), 13.3 Table 213 (`pinCount` then `pinLimit`, two `UINT32`).
+- Part 3 31.3: size 8, `NO_DA` SET, `AUTHWRITE` CLEAR, one of `PPWRITE`, `OWNERWRITE`, `POLICYWRITE`, one read attribute,
+  `PLATFORMCREATE` matching the hierarchy, authValue no larger than the digest. 31.4, 31.6, 31.7: removal, public area
+  and Name, write. 23.4: `TPM2_PolicySecret` over a PIN Index needs it written and below the limit. 5.6: the order of
+  the authorization checks and `POLICYREAD` for a read by policy.
+- Part 4 code `IsAuthValueAvailable` (unwritten or at the limit: `TPM_RC_AUTH_UNAVAILABLE`, nothing counted),
+  `CheckAuthSession` (the count goes up on a failure and to zero on a success when the authValue was used),
+  `IncrementLockout` (`TPM_RC_BAD_AUTH` for a `noDA` entity; `TPM_RC_AUTH_FAIL` when the session is bound to a
+  protected one). **Reference code, not specification text**, and not seen from a TPM or a simulator.

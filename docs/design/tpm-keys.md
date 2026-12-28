@@ -523,8 +523,8 @@ What TCG text says (all P1, read in 01.38 and unchanged in 01.59 apart from sect
   attributes, does not authorize before it is written, and cannot be a bind object (01.59 P3 `NV_DefineSpace`, P1 37.2).
   Reaching it needs `TPM2_NV_DefineSpace`, `TPM2_NV_Write` (P1 §37.2.6.6) and `TPM2_PolicySecret` in a policy session
   (read, section 12). The NV commands, the `PolicySecret` command and the start and use of a policy session are built
-  (2026-12-27, never run against a TPM); the gate that puts them together is not; the "attempt-limited gate" row is
-  `[open]`.
+  (2026-12-27, never run against a TPM), and so is the gate that puts them together (`operation/gate.rs`, against a
+  scripted model); the "attempt-limited gate" row stays `[open]` for a simulator.
 
 So three designs for what the card's retry counter *is*:
 
@@ -532,11 +532,13 @@ So three designs for what the card's retry counter *is*:
 |---|---|---|---|---|
 | A | the applet (software) | no: the TPM key's authValue is a stored high-entropy value, unlocked by the applet after its own check | password auth only (read) | simplest; the card secret gates the *applet*, not the TPM key; physical access to the adapter's store defeats it |
 | B | the TPM, global DA | yes: the card secret (via 5's convention) is the key's authValue, DA protected | password or HMAC (read); DA (read) | wrong guesses lock out the whole TPM for every user of DA-protected values (P1 §19.8) |
-| C | the TPM, per entity (PIN Fail index) | yes: policy on the key requires the index's authValue | NV and policy commands (partly built; gate not assembled or tested) | per-key counter independent of global DA, which is what P1 says the index is for; most complex |
+| C | the TPM, per entity (PIN Fail index) | yes: policy on the key requires the index's authValue | NV and policy commands (gate built; tested against a scripted model only) | per-key counter independent of global DA, which is what P1 says the index is for; most complex |
 
 This is **owner decision V4**, decided 2026-12-17 for `tpmkit`'s side (`cardkit` may overturn): A is the default, C a later
 gate row, and B is not offered as a default. `piv-applet.md` still lists V4 open. `tpmkit` offers password authorization
-for A (and for B, rung 4); the gate for C (a PIN Fail index plus the policy that points at it) is a row, not built.
+for A (and for B, rung 4); the gate for C (a PIN Fail index plus the policy that points at it) is built as of
+2026-12-27 and has not been run against a TPM or a simulator. The hierarchy that defines the index can reset it or
+redefine it with another authValue under the same Name, so that authorization has to be kept as closely as the key.
 
 ### 8.4 PIV facts: which need which text
 
