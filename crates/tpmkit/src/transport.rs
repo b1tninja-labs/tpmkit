@@ -13,7 +13,7 @@
 //!   the in-memory transport uses and the shape a real transport can reuse.
 //!
 //! The trait knows nothing about what the bytes mean: framing, command codes and response codes
-//! belong to marshalling, which is blocked on the TCG specification (`docs/sources.md`).
+//! belong to [`crate::framing`] and [`crate::commands`].
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
