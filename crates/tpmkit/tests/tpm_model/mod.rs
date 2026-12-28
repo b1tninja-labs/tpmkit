@@ -74,6 +74,18 @@ pub struct Model {
     pub signed: Vec<Vec<u8>>,
     /// What `TPM2_RSA_Decrypt` answers, and the two coordinates of `TPM2_ECDH_ZGen`.
     pub plaintext: Vec<u8>,
+    /// The response parameters of `TPM2_Certify`.
+    pub certified: Vec<u8>,
+    /// The block of the response that [`Fault::BadHmac`] alters.
+    pub fault_block: usize,
+}
+
+/// One block of a command's authorization area.
+struct Block {
+    session: u32,
+    nonce_caller: Vec<u8>,
+    attributes: u8,
+    hmac: Vec<u8>,
 }
 
 /// The salt a `tpmKey` of the model recovers from `encryptedSalt`: not a cipher, only something that is not the salt.
@@ -198,6 +210,8 @@ impl Model {
             created_auths: Vec::new(),
             signed: Vec::new(),
             plaintext: Vec::new(),
+            certified: Vec::new(),
+            fault_block: 0,
         }
     }
 
@@ -372,6 +386,7 @@ impl Model {
                 out.extend(sized(&[0xBB; 32]));
                 (None, out)
             }
+            CommandCode::CERTIFY => (None, self.certified.clone()),
             CommandCode::RSA_DECRYPT => (None, sized(&self.plaintext)),
             CommandCode::ECDH_Z_GEN => {
                 let mut point = sized(&self.plaintext);
@@ -382,6 +397,7 @@ impl Model {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // the checks of the sessions of one command, in the TPM's order
     fn authorized(
         &mut self,
         code: CommandCode,
@@ -389,52 +405,106 @@ impl Model {
         fault: Option<Fault>,
     ) -> Vec<u8> {
         let handle = command.u32();
-        // EvictControl has a second handle, not authorized, whose Name cpHash takes too.
-        let second = (code == CommandCode::EVICT_CONTROL).then(|| command.u32());
+        // EvictControl has a second handle, not authorized; Certify has two authorized ones. cpHash takes both Names.
+        let second = matches!(code, CommandCode::EVICT_CONTROL | CommandCode::CERTIFY)
+            .then(|| command.u32());
+        let authorized = if code == CommandCode::CERTIFY {
+            vec![handle, second.unwrap()]
+        } else {
+            vec![handle]
+        };
         let area_len = command.u32() as usize;
         let mut auth = In(command.take(area_len));
-        let session_handle = auth.u32();
-        let nonce_caller = auth.sized().to_vec();
-        let attributes = auth.u8();
-        let sent_hmac = auth.sized().to_vec();
-        assert!(auth.0.is_empty(), "one authorization");
+        let mut blocks = Vec::new();
+        while !auth.0.is_empty() {
+            blocks.push(Block {
+                session: auth.u32(),
+                nonce_caller: auth.sized().to_vec(),
+                attributes: auth.u8(),
+                hmac: auth.sized().to_vec(),
+            });
+        }
+        assert!(
+            (authorized.len()..=3).contains(&blocks.len()),
+            "a block for each authorization, three at most"
+        );
         let mut parameters = command.0.to_vec();
 
-        let entity = self.entity(handle);
-        let Some(session) = self.sessions.get(&session_handle) else {
-            return failed(0x0000_0918);
-        };
-        let mut session_value = session.key.clone();
-        session_value.extend(trimmed(&entity.auth));
-        let hmac_key = if session.bind == handle {
-            session.key.clone()
-        } else {
-            session_value.clone()
-        };
-        let cc = code.raw().to_be_bytes();
-        let mut names = entity.name.as_bytes().to_vec();
+        let mut names = self.entity(handle).name.as_bytes().to_vec();
         if let Some(object) = second {
             names.extend(self.entity(object).name.as_bytes());
         }
+        let only = |bit: u8| {
+            let found: Vec<usize> = (0..blocks.len())
+                .filter(|&i| blocks[i].attributes & bit != 0)
+                .collect();
+            assert!(found.len() <= 1, "one session encrypts in a direction");
+            found.first().copied()
+        };
+        let (decrypt, encrypt) = (only(DECRYPT), only(ENCRYPT));
+        let cc = code.raw().to_be_bytes();
         let cp = hash(&[&cc, &names, &parameters]);
-        let expected = mac(
-            &hmac_key,
-            &[&cp, &nonce_caller, &session.nonce_tpm, &[attributes]],
-        );
-        if sent_hmac != expected {
-            return failed(auth_fail());
+
+        // sessionValue and HMAC key of each block
+        let mut keys = Vec::new();
+        for (i, block) in blocks.iter().enumerate() {
+            assert!(
+                blocks[..i].iter().all(|b| b.session != block.session),
+                "a session appears once"
+            );
+            let Some(session) = self.sessions.get(&block.session) else {
+                return failed(0x0000_0918);
+            };
+            let mut value = session.key.clone();
+            let mut hmac_key = session.key.clone();
+            if let Some(&entity) = authorized.get(i) {
+                value.extend(trimmed(&self.entity(entity).auth));
+                if session.bind != entity {
+                    hmac_key.clone_from(&value);
+                }
+            } else {
+                assert_ne!(
+                    block.attributes & (DECRYPT | ENCRYPT),
+                    0,
+                    "a session that authorizes nothing must encrypt"
+                );
+            }
+            // the first authorization takes in the nonceTPM of the other encryption sessions
+            let mut extra = Vec::new();
+            if i == 0 {
+                if let Some(d) = decrypt.filter(|&d| d != 0) {
+                    extra.extend(&self.sessions[&blocks[d].session].nonce_tpm);
+                }
+                if let Some(e) = encrypt.filter(|&e| e != 0 && Some(e) != decrypt) {
+                    extra.extend(&self.sessions[&blocks[e].session].nonce_tpm);
+                }
+            }
+            let expected = mac(
+                &hmac_key,
+                &[
+                    &cp,
+                    &block.nonce_caller,
+                    &session.nonce_tpm,
+                    &extra,
+                    &[block.attributes],
+                ],
+            );
+            if block.hmac != expected {
+                return failed(auth_fail() + (u32::try_from(i).unwrap() << 8));
+            }
+            keys.push((value, hmac_key));
         }
-        // An injected refusal comes after the HMAC was verified, so it cannot hide a wrong one.
+        // An injected refusal comes after the HMACs were verified, so it cannot hide a wrong one.
         if let Some(Fault::Error(refusal)) = fault {
             return failed(refusal);
         }
-        let symmetric = session.symmetric;
-        if attributes & DECRYPT != 0 {
+        if let Some(d) = decrypt {
+            let session = &self.sessions[&blocks[d].session];
             let n = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
             crypt(
-                symmetric,
-                &session_value,
-                &nonce_caller,
+                session.symmetric,
+                &keys[d].0,
+                &blocks[d].nonce_caller,
                 &session.nonce_tpm,
                 &mut parameters[2..2 + n],
                 false,
@@ -443,33 +513,42 @@ impl Model {
 
         let (loaded, mut out) = self.run(code, handle, second, &parameters);
 
-        let counter = self.fresh();
-        let nonce_tpm = vec![u8::try_from(counter).unwrap(); 32];
-        if attributes & ENCRYPT != 0 {
+        let nonces: Vec<Vec<u8>> = blocks
+            .iter()
+            .map(|_| vec![u8::try_from(self.fresh()).unwrap(); 32])
+            .collect();
+        if let Some(e) = encrypt {
             let n = usize::from(u16::from_be_bytes([out[0], out[1]]));
             crypt(
-                symmetric,
-                &session_value,
-                &nonce_tpm,
-                &nonce_caller,
+                self.sessions[&blocks[e].session].symmetric,
+                &keys[e].0,
+                &nonces[e],
+                &blocks[e].nonce_caller,
                 &mut out[2..2 + n],
                 true,
             );
         }
         let rp = hash(&[&0u32.to_be_bytes(), &cc, &out]);
-        let mut hmac = mac(&hmac_key, &[&rp, &nonce_tpm, &nonce_caller, &[attributes]]);
-        if attributes & CONTINUE == 0 {
-            self.sessions.remove(&session_handle);
-        } else {
-            self.sessions
-                .get_mut(&session_handle)
-                .unwrap()
-                .nonce_tpm
-                .clone_from(&nonce_tpm);
+        let mut hmacs: Vec<Vec<u8>> = blocks
+            .iter()
+            .zip(&nonces)
+            .zip(&keys)
+            .map(|((b, nonce), (_, key))| mac(key, &[&rp, nonce, &b.nonce_caller, &[b.attributes]]))
+            .collect();
+        for (block, nonce) in blocks.iter().zip(&nonces) {
+            if block.attributes & CONTINUE == 0 {
+                self.sessions.remove(&block.session);
+            } else {
+                self.sessions
+                    .get_mut(&block.session)
+                    .unwrap()
+                    .nonce_tpm
+                    .clone_from(nonce);
+            }
         }
         match fault {
-            Some(Fault::BadHmac) => hmac[31] ^= 1,
-            Some(Fault::EmptyHmac) => hmac.clear(),
+            Some(Fault::BadHmac) => hmacs[self.fault_block][31] ^= 1,
+            Some(Fault::EmptyHmac) => hmacs[self.fault_block].clear(),
             Some(Fault::AlteredParameters) => *out.last_mut().unwrap() ^= 1,
             _ => {}
         }
@@ -484,9 +563,11 @@ impl Model {
         }
         body.extend(u32::try_from(out.len()).unwrap().to_be_bytes());
         body.extend(out);
-        body.extend(sized(&nonce_tpm));
-        body.push(attributes);
-        body.extend(sized(&hmac));
+        for ((block, nonce), hmac) in blocks.iter().zip(&nonces).zip(&hmacs) {
+            body.extend(sized(nonce));
+            body.push(block.attributes);
+            body.extend(sized(hmac));
+        }
         frame(0x8002, 0, &body)
     }
 

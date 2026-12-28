@@ -1,19 +1,20 @@
-//! The one HMAC session of an operation: what the caller plans, how it is started and how each command is authorized
-//! and each reply checked with it. [`super::Op`] owns it and flushes it.
+//! The HMAC sessions of an operation (up to two that authorize and one that only encrypts): what the caller plans, how
+//! each is started and how a command is authorized and its reply checked with them. [`super::Op`] owns and flushes them.
 
 use alloc::vec::Vec;
 
-use super::OperationCommand;
+use super::exec::Auth;
+use super::{OperationCommand, SensitiveParameters};
 use crate::auth::AuthValue;
 use crate::constants::{Alg, SessionType};
-use crate::crypto::{Crypto, SessionKdf, cfb_encrypt, xor_obfuscate};
+use crate::crypto::{CFB_SEGMENT_FULL_BLOCK, Crypto, SessionKdf, cfb_encrypt, xor_obfuscate};
 use crate::framing::{Response, SuccessResponse};
 use crate::handles::{Handle, Name};
 use crate::secret::SecretBytes;
 use crate::session::{
-    AuthTarget, Bind, CommandParts, ExpectedResponse, HmacSession, IssuedAuthorization,
+    AuthTarget, AuthTrim, Bind, CommandParts, ExpectedResponse, HmacSession, IssuedAuthorization,
     ParameterKnobs, Salt, SessionAttributes, SessionEntry, SessionError, SessionKnobs, SessionRole,
-    SessionStart, SessionState, SessionSymmetric, StartParameters, Use, XorHash, authorize_command,
+    SessionStart, SessionState, SessionSymmetric, StartParameters, XorHash, authorize_command,
 };
 
 /// What the session of an operation does besides authorizing. There is no `Default`.
@@ -31,12 +32,21 @@ pub enum Protection {
     },
 }
 
-/// The HMAC session an operation starts, uses and flushes, given to [`super::Op::in_session`]. There is no `Default`.
+/// An HMAC session an operation starts, uses and flushes, given to [`super::Op::in_session`],
+/// [`super::Op::in_second_session`] or [`super::Op::with_encryption_session`]. There is no `Default`.
+///
+/// **Which session does what.** The k-th [`Auth::Hmac`] of a command is made by the k-th of `in_session` and
+/// `in_second_session`; a session appears only once in a command (Part 1 18.6), so a command with two of them
+/// (`TPM2_Certify`) needs both. Parameters are encrypted by the session of `in_session` when its protection is
+/// [`Protection::Parameters`], or by that of `with_encryption_session`, which authorizes nothing; not by both, and
+/// never by the second. The separate one is how a command authorized by a policy session is protected.
 ///
 /// **A new authValue.** A command that gives an entity an authValue that is not empty (`create_primary`,
 /// `create_key`) is refused with [`SessionError::UnprotectedNewAuth`] unless the session hides it: the protection is
 /// [`Protection::Parameters`], and the session is salted, or bound to an entity whose authValue is not empty, or
-/// authorizes with an authValue that is not empty. A password authorization hides nothing and is refused too. The
+/// authorizes with an authValue that is not empty. A session of [`super::Op::with_encryption_session`] hides it when
+/// it is salted, or bound to an entity whose authValue is not empty: the authValue of the entity authorized does not
+/// enter its key (Part 1 21.1). A password authorization hides nothing and is refused too. The
 /// refusal comes before anything is sent; for the command [`super::WithLoadedKey`] makes after the load, before that
 /// command. [`super::dangerous::cleartext_auth`] sends it all the same. An empty new authValue needs none
 /// of this.
@@ -182,6 +192,11 @@ impl OwnedStart {
         };
         Ok((start, terms))
     }
+
+    /// Whether the plan asks for encryption at all.
+    pub(super) const fn encrypts(&self) -> bool {
+        matches!(self.protection, Protection::Parameters { .. })
+    }
 }
 
 /// Try the encryption once on a dummy octet, so that a setting or an algorithm the backend refuses is found before
@@ -229,13 +244,43 @@ pub struct Cover {
 }
 
 impl Cover {
-    /// Whether the first parameter of `command`, authorized by `auth_value`, goes out encrypted under a key that
-    /// the exchange does not give away. `sessionValue` is the session key and the authValue (Part 1 21.1): with
-    /// neither a secret, anyone who saw the nonces can make it.
-    pub(super) fn conceals<C: OperationCommand>(self, command: &C, auth_value: &AuthValue) -> bool {
+    /// Whether the first parameter of `command`, authorized by `auth_value` with this session, goes out encrypted
+    /// under a key that the exchange does not give away. `sessionValue` is the session key and the authValue (Part 1
+    /// 21.1): with neither a secret, anyone who saw the nonces can make it.
+    fn conceals<C: OperationCommand>(self, command: &C, auth_value: &AuthValue) -> bool {
         self.encrypts
             && command.sensitive_parameters().command
             && (self.secret_key || is_secret(auth_value))
+    }
+
+    /// The same for a session that authorizes nothing: `sessionValue` is the session key alone.
+    fn conceals_alone<C: OperationCommand>(self, command: &C) -> bool {
+        self.encrypts && self.secret_key && command.sensitive_parameters().command
+    }
+}
+
+/// What the sessions of an operation can hide.
+#[derive(Clone, Copy, Default)]
+pub struct Covers {
+    /// Of the session of the first authorization.
+    pub(super) authorizing: Option<Cover>,
+    /// Of the separate encryption session.
+    pub(super) encryption: Option<Cover>,
+}
+
+impl Covers {
+    /// Whether these sessions hide the first parameter of `command`, authorized by `auths`. Never beside a password.
+    pub(super) fn conceals<C: OperationCommand>(self, command: &C, auths: &[Auth<'_>]) -> bool {
+        if auths.iter().any(|a| matches!(a, Auth::Password(_))) {
+            return false;
+        }
+        if let Some(cover) = self.encryption {
+            return cover.conceals_alone(command);
+        }
+        matches!(
+            (auths.first(), self.authorizing),
+            (Some(Auth::Hmac { auth_value, .. }), Some(cover)) if cover.conceals(command, auth_value)
+        )
     }
 }
 
@@ -251,109 +296,185 @@ pub(super) struct Terms {
 pub(super) struct Active {
     session: HmacSession,
     terms: Terms,
-    /// Of the command in flight, when it went through [`authorize_command`].
-    expected: Option<ExpectedResponse>,
 }
 
-/// One command's authorization by the session.
+impl Active {
+    pub(super) const fn new(session: HmacSession, terms: Terms) -> Self {
+        Self { session, terms }
+    }
+}
+
+/// One authorization of a command by a session.
 pub(super) struct Request<'a> {
     /// The Name of the authorized entity.
     pub entity: &'a Name,
     pub auth_value: &'a AuthValue,
     pub target: AuthTarget,
-    /// `continueSession` CLEAR: the TPM closes the session if the command succeeds.
-    pub last: bool,
-    pub decrypt: bool,
-    pub encrypt: bool,
 }
 
-impl Active {
-    pub(super) const fn new(session: HmacSession, terms: Terms) -> Self {
-        Self {
-            session,
-            terms,
-            expected: None,
+/// The place of the session of the first authorization.
+pub(super) const AUTHORIZING: usize = 0;
+/// The place of the session of the second authorization.
+pub(super) const SECOND: usize = 1;
+/// The place of the session that only encrypts.
+pub(super) const ENCRYPTION: usize = 2;
+pub(super) const PLACES: usize = 3;
+
+/// Read by [`authorize_command`] only when a session encrypts, and then the knobs are that session's.
+const UNUSED_KNOBS: ParameterKnobs = ParameterKnobs {
+    session_value_auth: AuthTrim::Strip,
+    xor_hash: XorHash::SessionHash,
+    cfb_segment_bits: CFB_SEGMENT_FULL_BLOCK,
+};
+
+/// The started sessions of an operation and what the reply in flight is checked with.
+#[derive(Default)]
+pub(super) struct Sessions {
+    open: [Option<Active>; PLACES],
+    /// Of the command in flight, and the places of the sessions in it.
+    expected: Option<(ExpectedResponse, [bool; PLACES])>,
+}
+
+impl Sessions {
+    pub(super) fn open(&mut self, place: usize, active: Active) {
+        if let Some(at) = self.open.get_mut(place) {
+            *at = Some(active);
         }
     }
 
-    pub(super) fn handle(&self) -> u32 {
-        self.session.handle().raw()
+    pub(super) fn covers(&self) -> Covers {
+        let cover = |place: usize| {
+            self.open
+                .get(place)
+                .and_then(Option::as_ref)
+                .map(|a| a.terms.cover)
+        };
+        Covers {
+            authorizing: cover(AUTHORIZING),
+            encryption: cover(ENCRYPTION),
+        }
     }
 
-    pub(super) const fn cover(&self) -> Cover {
-        self.terms.cover
+    /// The handles of the sessions a verified reply closed.
+    pub(super) fn closed(&self) -> impl Iterator<Item = u32> + '_ {
+        self.open
+            .iter()
+            .flatten()
+            .filter(|a| a.session.state() == SessionState::Closed)
+            .map(|a| a.session.handle().raw())
     }
 
-    /// Whether a verified reply closed the session.
-    pub(super) fn closed(&self) -> bool {
-        self.session.state() == SessionState::Closed
+    /// Whether a session of these is in the command in flight.
+    pub(super) const fn awaited(&self) -> bool {
+        self.expected.is_some()
     }
 
-    /// The parameters as they go on the wire and the block that authorizes them.
+    /// The `nonceTPM` of the separate encryption session.
+    pub(super) fn encryption_nonce(&self) -> &[u8] {
+        match &self.open[ENCRYPTION] {
+            Some(active) => active.session.nonce_tpm(),
+            None => &[],
+        }
+    }
+
+    /// Whether the separate encryption session takes part in a command that marks these parameters.
+    pub(super) const fn encrypts(&self, marked: SensitiveParameters) -> bool {
+        self.open[ENCRYPTION].is_some() && (marked.command || marked.response)
+    }
+
+    /// The parameters as they go on the wire and the blocks that follow the `leading` ones: one for each of
+    /// `requests`, in order, and one of the encryption session if the command marks a parameter. `last` says that no
+    /// later command of the operation uses the sessions.
     pub(super) fn authorize(
         &mut self,
         crypto: &mut dyn Crypto,
         command: &CommandParts<'_>,
-        request: &Request<'_>,
-    ) -> Result<(SecretBytes, IssuedAuthorization), SessionError> {
-        // The TPM decides which key applies from the entity and its authValue. A target that says otherwise would
-        // key the HMAC or the encryption differently from the TPM.
-        let bound = self.session.is_bound_to(request.entity, request.auth_value);
-        if bound != (request.target == AuthTarget::BoundEntity) {
-            return Err(SessionError::TargetMismatch);
-        }
-        let attributes = SessionAttributes::NONE.with_continue_session(!request.last);
-        match self.terms.protection {
-            Protection::AuthorizationOnly => {
-                let usage = Use {
+        requests: &[Request<'_>],
+        marked: SensitiveParameters,
+        last: bool,
+        leading: usize,
+    ) -> Result<(SecretBytes, Vec<IssuedAuthorization>), SessionError> {
+        self.expected = None;
+        let separate = self.encrypts(marked);
+        let attributes = SessionAttributes::NONE.with_continue_session(!last);
+        let mut knobs = UNUSED_KNOBS;
+        let mut used = [false; PLACES];
+        let mut entries = Vec::with_capacity(PLACES);
+        let [first, second, encryption] = &mut self.open;
+        let mut authorizing = [first, second].into_iter();
+        for (place, request) in requests.iter().enumerate() {
+            let active = authorizing
+                .next()
+                .and_then(Option::as_mut)
+                .ok_or(SessionError::AuthorizationForm)?;
+            // The TPM decides which key applies from the entity and its authValue. A target that says otherwise would
+            // key the HMAC or the encryption differently from the TPM.
+            let bound = active
+                .session
+                .is_bound_to(request.entity, request.auth_value);
+            if bound != (request.target == AuthTarget::BoundEntity) {
+                return Err(SessionError::TargetMismatch);
+            }
+            let mut attributes = attributes;
+            if let (AUTHORIZING, Protection::Parameters { knobs: own, .. }) =
+                (place, active.terms.protection)
+            {
+                knobs = own;
+                attributes = attributes
+                    .with_decrypt(marked.command)
+                    .with_encrypt(marked.response);
+            }
+            used[place] = true;
+            entries.push(SessionEntry {
+                session: &mut active.session,
+                role: SessionRole::Authorization {
                     auth_value: request.auth_value,
                     target: request.target,
-                    attributes,
-                };
-                let block =
-                    self.session
-                        .authorize(crypto, command, &usage, self.terms.nonce_len)?;
-                Ok((SecretBytes::new(command.parameters.to_vec()), block))
-            }
-            Protection::Parameters { knobs, .. } => {
-                let mut entries = [SessionEntry {
-                    session: &mut self.session,
-                    role: SessionRole::Authorization {
-                        auth_value: request.auth_value,
-                        target: request.target,
-                    },
-                    attributes: attributes
-                        .with_decrypt(request.decrypt)
-                        .with_encrypt(request.encrypt),
-                    nonce_len: self.terms.nonce_len,
-                }];
-                let mut made = authorize_command(crypto, knobs, command, &mut entries)?;
-                let block = made
-                    .authorizations
-                    .pop()
-                    .ok_or(SessionError::SessionCount { count: 0 })?;
-                self.expected = Some(made.response);
-                Ok((made.parameters, block))
-            }
+                },
+                attributes,
+                nonce_len: active.terms.nonce_len,
+            });
         }
+        if let Some(active) = encryption.as_mut().filter(|_| separate) {
+            let Protection::Parameters { knobs: own, .. } = active.terms.protection else {
+                return Err(SessionError::NoSymmetric {
+                    index: entries.len(),
+                });
+            };
+            knobs = own;
+            used[ENCRYPTION] = true;
+            entries.push(SessionEntry {
+                session: &mut active.session,
+                role: SessionRole::Additional,
+                attributes: attributes
+                    .with_decrypt(marked.command)
+                    .with_encrypt(marked.response),
+                nonce_len: active.terms.nonce_len,
+            });
+        }
+        let made = authorize_command(crypto, knobs, command, &mut entries)?;
+        self.expected = Some((made.response.after(leading), used));
+        Ok((made.parameters, made.authorizations))
     }
 
-    /// Check the HMAC of a success reply and return its parameters in the clear.
+    /// Check the HMACs of a success reply and return its parameters in the clear.
     pub(super) fn verify(
         &mut self,
         crypto: &dyn Crypto,
         response: &SuccessResponse<'_>,
     ) -> Result<SecretBytes, SessionError> {
-        let count = response.authorizations.len();
-        let parameters = response.parameters;
+        let (expected, used) = self
+            .expected
+            .take()
+            .ok_or(SessionError::NoExchangePending)?;
+        let mut sessions: Vec<&mut HmacSession> = self
+            .open
+            .iter_mut()
+            .zip(used)
+            .filter_map(|(active, used)| active.as_mut().filter(|_| used))
+            .map(|active| &mut active.session)
+            .collect();
         let response = Response::Success(response.clone());
-        if let Some(expected) = self.expected.take() {
-            return expected.verify(crypto, &response, &mut [&mut self.session]);
-        }
-        self.session.verify_response(crypto, &response, 0)?;
-        if count > 1 {
-            return Err(SessionError::ExtraAuthorizationBlocks { count });
-        }
-        Ok(SecretBytes::new(parameters.to_vec()))
+        expected.verify(crypto, &response, &mut sessions)
     }
 }

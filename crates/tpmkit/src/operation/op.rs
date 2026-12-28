@@ -5,7 +5,10 @@ use core::fmt;
 
 use super::exec::{Auth, By, Context, Sent};
 use super::policy::{OwnedPolicy, PolicyPlan, PolicyStage, Running};
-use super::session::{Active, Cover, OwnedStart, SessionPlan, Terms};
+use super::session::{
+    AUTHORIZING, Active, Covers, ENCRYPTION, OwnedStart, PLACES, SECOND, SessionPlan, Sessions,
+    Terms,
+};
 use super::{
     AfterLost, AttemptStatus, CleanupReport, Completed, Env, Failure, FailureKind, LeftBehind,
     Next, Operation, Resource, ResourceKind, StepId,
@@ -39,8 +42,8 @@ pub trait Steps {
     type Output;
     /// Every authorization the flow was given.
     fn authorizations(&self) -> [&[Auth<'_>]; 2];
-    /// Whether a command that is already made has a new authValue that `cover` (no session: `None`) would not hide.
-    fn exposes_new_auth(&self, cover: Option<Cover>) -> bool;
+    /// Whether a command that is already made has a new authValue that `covers` would not hide.
+    fn exposes_new_auth(&self, covers: Covers) -> bool;
     /// Whether the command to be made next is authorized by the policy session.
     fn uses_policy(&self) -> bool {
         false
@@ -77,21 +80,31 @@ pub enum Step<T> {
 enum Pending {
     None,
     Command(Sent),
-    /// `TPM2_StartAuthSession`.
-    Start,
+    /// `TPM2_StartAuthSession` for the session of this place.
+    Start(usize),
     /// `TPM2_StartAuthSession` for the policy session.
     PolicyStart,
     /// The flush of the last resource of the ledger.
     Flush,
 }
 
-/// The session of an operation.
+/// A session of an operation before it is open.
 enum SessionStage {
-    /// None was asked for, or it is over.
+    /// None was asked for, or it is open or over.
     None,
     Planned(OwnedStart),
+    /// Its start is made and not sent.
+    Ready(SessionStart, Terms),
     Starting(SessionStart, Terms),
-    Open(Active),
+}
+
+impl SessionStage {
+    const fn planned(&self) -> Option<&OwnedStart> {
+        match self {
+            Self::Planned(plan) => Some(plan),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -115,7 +128,8 @@ pub struct Op<F: Flow> {
     failure: Option<First>,
     output: Option<F::Output>,
     pending: Pending,
-    session: SessionStage,
+    stages: [SessionStage; PLACES],
+    sessions: Sessions,
     policy: PolicyStage,
     expose_new_auth: bool,
     /// Commands of the flow handed out so far.
@@ -211,7 +225,8 @@ impl<F: Flow> Op<F> {
             failure: None,
             output: None,
             pending: Pending::None,
-            session: SessionStage::None,
+            stages: core::array::from_fn(|_| SessionStage::None),
+            sessions: Sessions::default(),
             policy: PolicyStage::None,
             expose_new_auth: false,
             handed_out: 0,
@@ -221,14 +236,39 @@ impl<F: Flow> Op<F> {
     }
 
     /// Authorize with an HMAC session, which the operation starts before its first command and flushes on every path
-    /// that does not leave it closed by the TPM. Every authorization of the operation must then be [`Auth::Hmac`].
-    /// The secrets of `plan` are copied, redacted and wiped on drop. Call it before the first command.
+    /// that does not leave it closed by the TPM. Every authorization of the operation must then be [`Auth::Hmac`] or
+    /// [`Auth::Policy`]. The secrets of `plan` are copied, redacted and wiped on drop. Call it before the first command.
     ///
     /// The session is used with `continueSession` SET until the last authorized command, which clears it.
     #[must_use]
-    pub fn in_session(mut self, plan: &SessionPlan<'_>) -> Self {
+    pub fn in_session(self, plan: &SessionPlan<'_>) -> Self {
+        self.plan(AUTHORIZING, plan)
+    }
+
+    /// A second HMAC session, for the second [`Auth::Hmac`] of a command (`TPM2_Certify`): one session appears only
+    /// once in a command (Part 1 18.6). It goes beside [`Self::in_session`], only authorizes
+    /// ([`super::Protection::AuthorizationOnly`]), and is refused if no command of the flow takes two HMAC
+    /// authorizations. Started and flushed as that one is. Call it before the first command.
+    #[must_use]
+    pub fn in_second_session(self, plan: &SessionPlan<'_>) -> Self {
+        self.plan(SECOND, plan)
+    }
+
+    /// Encrypt parameters with an HMAC session that authorizes nothing, beside the authorizations of
+    /// [`Self::in_policy_session`] or [`Self::in_session`]: what a command marks as
+    /// [`super::SensitiveParameters`] goes through it. `plan` must have [`super::Protection::Parameters`], and the
+    /// sessions that authorize must not. Its key is its session key alone, so it hides a new authValue only when it is
+    /// salted or bound to an entity with an authValue that is not empty. A password beside it is refused. Started before
+    /// the first command and flushed on every path that does not leave it closed by the TPM. Call it before the first
+    /// command.
+    #[must_use]
+    pub fn with_encryption_session(self, plan: &SessionPlan<'_>) -> Self {
+        self.plan(ENCRYPTION, plan)
+    }
+
+    fn plan(mut self, place: usize, plan: &SessionPlan<'_>) -> Self {
         if self.handed_out == 0 && !self.done {
-            self.session = SessionStage::Planned(OwnedStart::new(plan));
+            self.stages[place] = SessionStage::Planned(OwnedStart::new(plan));
         } else {
             self.fail(FailureKind::Misuse, None, None);
         }
@@ -290,10 +330,10 @@ impl<F: Flow> Op<F> {
                 self.cleanup.unknown_resource_possible |= sent.response_handles > 0;
                 Some(self.step_id(sent))
             }
-            Pending::Start => {
+            Pending::Start(place) => {
                 self.lost_exchange = true;
                 self.cleanup.unknown_resource_possible = true;
-                self.session = SessionStage::None;
+                self.stages[place] = SessionStage::None;
                 Some(StepId {
                     index: self.handed_out.saturating_sub(1),
                     code: CommandCode::START_AUTH_SESSION,
@@ -367,14 +407,29 @@ impl<F: Flow> Op<F> {
     fn check_authorizations(&mut self, env: &mut Env<'_>) -> Result<(), Cause> {
         self.check_policy_form()?;
         self.check_session_form()?;
-        let cover = match &self.session {
-            SessionStage::Planned(plan) => Some(plan.cover()),
-            _ => None,
+        let cover = |place: usize| self.stages[place].planned().map(OwnedStart::cover);
+        let covers = Covers {
+            authorizing: cover(AUTHORIZING),
+            encryption: cover(ENCRYPTION),
         };
-        if !self.expose_new_auth && self.steps.exposes_new_auth(cover) {
+        if !self.expose_new_auth && self.steps.exposes_new_auth(covers) {
             return Err(SessionError::UnprotectedNewAuth.into());
         }
-        self.check_plan(env)
+        self.check_plan(env)?;
+        self.make_starts(env)?;
+        Ok(())
+    }
+
+    /// Make every `TPM2_StartAuthSession` before the first is sent, so that a plan refused here sends nothing.
+    fn make_starts(&mut self, env: &mut Env<'_>) -> Result<(), SessionError> {
+        for stage in &mut self.stages {
+            if let SessionStage::Planned(plan) = stage {
+                let (start, terms) = plan.start(env.crypto, env.knobs.session)?;
+                // Dropping the plan wipes its secrets.
+                *stage = SessionStage::Ready(start, terms);
+            }
+        }
+        Ok(())
     }
 
     /// Whether the flow and the planned policy session go together.
@@ -445,74 +500,114 @@ impl<F: Flow> Op<F> {
         Ok(())
     }
 
-    /// Whether the authorizations and the planned session go together.
+    /// Whether the authorizations and the planned sessions go together.
     fn check_session_form(&self) -> Result<(), SessionError> {
+        let [first, second, encryption] =
+            [AUTHORIZING, SECOND, ENCRYPTION].map(|place| self.stages[place].planned());
         let asserted = match &self.policy {
             PolicyStage::Planned(plan) => Some(plan.authorizations()),
             _ => None,
         };
-        let all: Vec<Auth<'_>> = self
-            .steps
-            .authorizations()
+        let flow = self.steps.authorizations();
+        let all: Vec<Auth<'_>> = flow
             .into_iter()
             .flatten()
             .copied()
             .chain(asserted.into_iter().flatten())
             .collect();
-        let all = || all.iter();
-        let SessionStage::Planned(plan) = &self.session else {
-            return if all().any(|a| matches!(a, Auth::Hmac { .. })) {
-                Err(SessionError::AuthorizationForm)
-            } else {
-                Ok(())
-            };
-        };
-        if !all().any(|a| matches!(a, Auth::Hmac { .. })) {
+        let hmac = all.iter().any(|a| matches!(a, Auth::Hmac { .. }));
+        if hmac != first.is_some() || (second.is_some() && first.is_none()) {
             return Err(SessionError::AuthorizationForm);
         }
-        // One session may appear only once in a command (Part 1 18.6), and there is one.
-        if let Some(count) = self
-            .steps
-            .authorizations()
-            .iter()
-            .map(|a| a.len())
-            .find(|&n| n > 1)
-        {
-            return Err(SessionError::SessionCount { count });
+        // One session may appear only once in a command (Part 1 18.6).
+        let widest = flow.iter().map(|a| a.len()).max().unwrap_or_default();
+        if first.is_some() {
+            let room = if second.is_some() { 2 } else { 1 };
+            if widest > room {
+                return Err(SessionError::SessionCount { count: widest });
+            }
+            if all.iter().any(|a| matches!(a, Auth::Password(_))) {
+                return Err(SessionError::AuthorizationForm);
+            }
         }
-        for auth in all() {
-            match auth {
-                Auth::Password(_) => return Err(SessionError::AuthorizationForm),
+        if second.is_some() && widest != 2 {
+            return Err(SessionError::AuthorizationForm);
+        }
+        let positions = flow
+            .into_iter()
+            .flat_map(|command| command.iter().enumerate());
+        let asserted = all
+            .iter()
+            .skip(flow[0].len() + flow[1].len())
+            .map(|a| (0, a));
+        for (position, auth) in positions.chain(asserted) {
+            let bound = [first, second]
+                .get(position)
+                .copied()
+                .flatten()
+                .is_some_and(OwnedStart::bound);
+            if matches!(
+                auth,
                 Auth::Hmac {
                     target: AuthTarget::BoundEntity,
                     ..
-                } if !plan.bound() => return Err(SessionError::NotBound),
-                Auth::Hmac { .. } | Auth::Policy { .. } => {}
+                }
+            ) && !bound
+            {
+                return Err(SessionError::NotBound);
             }
         }
-        if plan.lacks_symmetric() {
-            return Err(SessionError::NoSymmetric { index: 0 });
+        if first.is_some_and(OwnedStart::lacks_symmetric) {
+            return Err(SessionError::NoSymmetric { index: AUTHORIZING });
+        }
+        if second.is_some_and(OwnedStart::encrypts) {
+            return Err(SessionError::SessionArrangement { index: SECOND });
+        }
+        let Some(encryption) = encryption else {
+            return Ok(());
+        };
+        if !encryption.encrypts() || encryption.lacks_symmetric() {
+            return Err(SessionError::NoSymmetric { index: ENCRYPTION });
+        }
+        if first.is_some_and(OwnedStart::encrypts) {
+            return Err(SessionError::SessionArrangement { index: ENCRYPTION });
+        }
+        // A password beside it is not built, and without a session's authorization there is nothing it goes beside.
+        let flow = || flow.iter().copied().flatten();
+        if flow().any(|a| matches!(a, Auth::Password(_))) || flow().next().is_none() {
+            return Err(SessionError::AuthorizationForm);
         }
         Ok(())
     }
 
-    /// Make `TPM2_StartAuthSession` when a session is planned.
+    /// The next `TPM2_StartAuthSession` of the planned sessions, if one is left.
     fn start_session(
         &mut self,
-        env: &mut Env<'_>,
+        env: &Env<'_>,
         out: &mut [u8],
-    ) -> Result<Option<usize>, SessionError> {
-        let SessionStage::Planned(plan) = &self.session else {
-            return Ok(None);
-        };
-        let (start, terms) = plan.start(env.crypto, env.knobs.session)?;
-        let len = start.build(out, env.limits)?;
-        // Dropping the plan wipes its secrets.
-        self.session = SessionStage::Starting(start, terms);
-        Ok(Some(len))
+    ) -> Result<Option<(usize, usize)>, SessionError> {
+        for (place, stage) in self.stages.iter_mut().enumerate() {
+            if !matches!(stage, SessionStage::Ready(..)) {
+                continue;
+            }
+            let SessionStage::Ready(start, terms) = core::mem::replace(stage, SessionStage::None)
+            else {
+                continue;
+            };
+            let len = start.build(out, env.limits)?;
+            *stage = SessionStage::Starting(start, terms);
+            return Ok(Some((place, len)));
+        }
+        Ok(None)
     }
 
-    fn start_reply(&mut self, response: &[u8], crypto: &dyn Crypto, limits: &CommandLimits) {
+    fn start_reply(
+        &mut self,
+        place: usize,
+        response: &[u8],
+        crypto: &dyn Crypto,
+        limits: &CommandLimits,
+    ) {
         let sent = Sent {
             code: CommandCode::START_AUTH_SESSION,
             len: 0,
@@ -524,13 +619,13 @@ impl<F: Flow> Op<F> {
         self.register(sent, response, ResourceKind::HmacSession);
         let at = Some(self.step_id(sent));
         let SessionStage::Starting(start, terms) =
-            core::mem::replace(&mut self.session, SessionStage::None)
+            core::mem::replace(&mut self.stages[place], SessionStage::None)
         else {
             self.fail(FailureKind::Misuse, at, None);
             return;
         };
         match start.finish(crypto, response, limits) {
-            Ok(session) => self.session = SessionStage::Open(Active::new(session, terms)),
+            Ok(session) => self.sessions.open(place, Active::new(session, terms)),
             Err(SessionError::Tpm(e)) => {
                 self.fail(FailureKind::Response(ResponseError::Tpm(e)), at, blamed(e));
             }
@@ -558,10 +653,7 @@ impl<F: Flow> Op<F> {
                 let mut context = Context {
                     limits: env.limits,
                     crypto: &mut *env.crypto,
-                    session: match &mut self.session {
-                        SessionStage::Open(active) => Some(active),
-                        _ => None,
-                    },
+                    sessions: &mut self.sessions,
                     policy: None,
                     expose_new_auth: self.expose_new_auth,
                 };
@@ -618,19 +710,47 @@ impl<F: Flow> Op<F> {
             return;
         };
         let handle = running.handle();
+        let blocks = if self.sessions.awaited() { 2 } else { 1 };
         let mut verified = running.session_mut().verify_response(crypto, &response, 0);
-        if verified.is_ok() && count > 1 {
+        if verified.is_ok() && count > blocks {
             verified = Err(SessionError::ExtraAuthorizationBlocks { count });
         }
-        if let Err(e) = verified {
-            self.count(sent, AttemptStatus::Unknown);
-            self.fail(FailureKind::Session(e), at, None);
-            return;
-        }
+        // The encryption session's HMAC is over the same reply; the parameters are decrypted only when both passed.
+        let decrypted = verified.and_then(|()| {
+            if blocks == 2 {
+                self.sessions.verify(crypto, success).map(Some)
+            } else {
+                Ok(None)
+            }
+        });
+        let parameters = match decrypted {
+            Ok(parameters) => parameters,
+            Err(e) => {
+                self.count(sent, AttemptStatus::Unknown);
+                self.fail(FailureKind::Session(e), at, None);
+                return;
+            }
+        };
         self.count(sent, AttemptStatus::NotCounted);
         self.ledger
             .retain(|r| r.kind != ResourceKind::PolicySession || r.handle.raw() != handle);
-        self.accept(sent, success, crypto, limits);
+        self.forget_closed();
+        let clear = SuccessResponse {
+            parameters: parameters
+                .as_ref()
+                .map_or(success.parameters, |p| p.expose()),
+            ..success.clone()
+        };
+        self.accept(sent, &clear, crypto, limits);
+    }
+
+    /// Take the HMAC sessions a verified reply closed out of the ledger. They stay where they are, so that a later use
+    /// is refused as closed.
+    fn forget_closed(&mut self) {
+        for handle in self.sessions.closed() {
+            self.ledger
+                .retain(|r| r.kind != ResourceKind::HmacSession || r.handle.raw() != handle);
+        }
     }
 
     /// Give a checked success reply to the flow, or to the policy session for one of its assertions.
@@ -668,11 +788,7 @@ impl<F: Flow> Op<F> {
         limits: &CommandLimits,
     ) {
         let at = Some(self.step_id(sent));
-        let verified = match &mut self.session {
-            SessionStage::Open(active) => active.verify(crypto, success),
-            _ => Err(SessionError::NoExchangePending),
-        };
-        let parameters = match verified {
+        let parameters = match self.sessions.verify(crypto, success) {
             Ok(parameters) => parameters,
             Err(e) => {
                 self.count(sent, AttemptStatus::Unknown);
@@ -681,14 +797,7 @@ impl<F: Flow> Op<F> {
             }
         };
         self.count(sent, AttemptStatus::NotCounted);
-        if let SessionStage::Open(active) = &self.session {
-            if active.closed() {
-                let handle = active.handle();
-                // The session stays where it is, so that a later use of it is refused as closed.
-                self.ledger
-                    .retain(|r| r.kind != ResourceKind::HmacSession || r.handle.raw() != handle);
-            }
-        }
+        self.forget_closed();
         let clear = SuccessResponse {
             parameters: parameters.expose(),
             ..success.clone()
@@ -827,19 +936,22 @@ impl<F: Flow> Operation for Op<F> {
             self.fail(FailureKind::Misuse, at, None);
         }
         if self.failure.is_none() && self.output.is_none() && self.handed_out == 0 {
-            let started = self
-                .check_authorizations(env)
-                .and_then(|()| Ok(self.start_session(env, out)?));
-            match started {
-                Ok(Some(len)) => {
+            if let Err(e) = self.check_authorizations(env) {
+                wipe(out);
+                self.fail(FailureKind::Command(e), None, None);
+            }
+        }
+        if self.failure.is_none() && self.output.is_none() {
+            match self.start_session(env, out) {
+                Ok(Some((place, len))) => {
                     self.handed_out += 1;
-                    self.pending = Pending::Start;
+                    self.pending = Pending::Start(place);
                     return Next::Send { len };
                 }
                 Ok(None) => {}
                 Err(e) => {
                     wipe(out);
-                    self.fail(FailureKind::Command(e), None, None);
+                    self.fail(FailureKind::Command(e.into()), None, None);
                 }
             }
         }
@@ -862,10 +974,7 @@ impl<F: Flow> Operation for Op<F> {
             let mut context = Context {
                 limits: env.limits,
                 crypto: &mut *env.crypto,
-                session: match &mut self.session {
-                    SessionStage::Open(active) => Some(active),
-                    _ => None,
-                },
+                sessions: &mut self.sessions,
                 policy: match &mut self.policy {
                     PolicyStage::Open(running) => Some(running),
                     _ => None,
@@ -899,7 +1008,9 @@ impl<F: Flow> Operation for Op<F> {
         }
         match core::mem::replace(&mut self.pending, Pending::None) {
             Pending::None => self.fail(FailureKind::Misuse, None, None),
-            Pending::Start => self.start_reply(response, &*env.crypto, env.limits),
+            Pending::Start(place) => {
+                self.start_reply(place, response, &*env.crypto, env.limits);
+            }
             Pending::PolicyStart => {
                 self.policy_start_reply(response, &*env.crypto, env.limits);
             }
@@ -919,7 +1030,7 @@ impl<F: Flow> Operation for Op<F> {
             Pending::Flush => {
                 self.abandon_in_flight();
             }
-            Pending::Command(_) | Pending::Start | Pending::PolicyStart => {
+            Pending::Command(_) | Pending::Start(_) | Pending::PolicyStart => {
                 let at = self.abandon_in_flight();
                 self.fail(FailureKind::TransportLost, at, None);
             }

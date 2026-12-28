@@ -2,8 +2,9 @@
 
 use super::FailureKind;
 use super::exec::{Auth, Context, OperationCommand, exec};
+use super::flows::exposes;
 use super::op::{Flow, Step, Steps};
-use super::session::Cover;
+use super::session::Covers;
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
 use crate::crypto::Crypto;
@@ -56,15 +57,8 @@ impl<G: OperationCommand, C: OperationCommand> Steps for GuardedState<'_, G, C> 
         [core::slice::from_ref(&self.auth), &[]]
     }
 
-    fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
-        self.command.sends_new_auth_value()
-            && match self.auth {
-                // Parameter encryption through a policy session is not built.
-                Auth::Password(_) | Auth::Policy { .. } => true,
-                Auth::Hmac { auth_value, .. } => {
-                    !cover.is_some_and(|c| c.conceals(&self.command, auth_value))
-                }
-            }
+    fn exposes_new_auth(&self, covers: Covers) -> bool {
+        exposes(&self.command, &[self.auth], covers)
     }
 
     /// The session is started after the guard passed: just before the command it authorizes.

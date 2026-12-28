@@ -1552,6 +1552,8 @@ pub struct ExpectedResponse {
     sent: Vec<(u32, Vec<u8>)>,
     knobs: ParameterKnobs,
     decryption: Option<ResponseDecryption>,
+    /// Response blocks before those of these sessions, checked by someone else.
+    leading: usize,
 }
 
 impl fmt::Debug for ExpectedResponse {
@@ -1893,11 +1895,18 @@ pub fn authorize_command<C: Crypto + ?Sized>(
             sent,
             knobs,
             decryption,
+            leading: 0,
         },
     })
 }
 
 impl ExpectedResponse {
+    /// These sessions' blocks come after `leading` others: a policy session's, which [`PolicyAuthSession`] checks.
+    pub(crate) fn after(mut self, leading: usize) -> Self {
+        self.leading = leading;
+        self
+    }
+
     /// Check every session's response HMAC, then decrypt the first response parameter if a session had `encrypt`, and
     /// return the parameter area in the clear. `sessions` are those of the command, in the same order. The nonces roll
     /// only when everything passed; any failure poisons every session, and no parameters are returned.
@@ -1947,14 +1956,14 @@ impl ExpectedResponse {
     ) -> Result<(SecretBytes, Vec<(Vec<u8>, bool)>), SessionError> {
         let mut rolls = Vec::with_capacity(sessions.len());
         for (index, s) in sessions.iter().enumerate() {
-            rolls.push(s.verify_inner(crypto, response, index)?);
+            rolls.push(s.verify_inner(crypto, response, self.leading + index)?);
         }
         let ok = match response {
             Response::Success(s) => s,
             // verify_inner has already returned the TPM's code
             Response::Error(_) => return Err(SessionError::Poisoned),
         };
-        if ok.authorizations.len() > sessions.len() {
+        if ok.authorizations.len() > self.leading + sessions.len() {
             return Err(SessionError::ExtraAuthorizationBlocks {
                 count: ok.authorizations.len(),
             });

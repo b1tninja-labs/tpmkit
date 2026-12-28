@@ -8,7 +8,7 @@ use super::exec::{Auth, By, CommandHandle, Context, OperationCommand, Sent, exec
 
 use super::FailureKind;
 use super::op::{Flow, Step, Steps};
-use super::session::{Cover, OwnedStart, Protection, SessionPlan};
+use super::session::{Covers, OwnedStart, Protection, SessionPlan};
 use crate::auth::AuthValue;
 use crate::commands::{CommandLimits, PcrSelection, ResponseError};
 use crate::constants::{Alg, CommandCode, SessionType};
@@ -73,8 +73,8 @@ pub enum PolicyAssertion<'a> {
 /// assertions ask. The session is started just before the command that uses it (after the load of
 /// [`super::WithLoadedKey`]), so an assertion that checks a secret is not made for a key that did not load.
 ///
-/// Parameter encryption through a policy session is not built: a command with a new authValue is refused when the
-/// policy session authorizes it ([`super::dangerous::cleartext_auth`]).
+/// The policy session itself encrypts nothing. A command with a new authValue that it authorizes is refused unless a
+/// session of [`super::Op::with_encryption_session`] hides it, or after [`super::dangerous::cleartext_auth`].
 #[derive(Debug)]
 pub struct PolicyPlan<'a> {
     /// What `TPM2_StartAuthSession` is asked for: `sessionType` `TPM_SE_POLICY`, or `TPM_SE_TRIAL` for
@@ -120,7 +120,7 @@ impl Steps for TrialState {
         [&[], &[]]
     }
 
-    fn exposes_new_auth(&self, _cover: Option<Cover>) -> bool {
+    fn exposes_new_auth(&self, _covers: Covers) -> bool {
         false
     }
 
@@ -442,6 +442,7 @@ impl Running {
         crypto: &mut dyn Crypto,
         command: &CommandParts<'_>,
         auth_value: Option<&AuthValue>,
+        encryption_nonce_tpm: &[u8],
     ) -> Result<PolicyAuthorization, Cause> {
         if let Some(set) = self.run.digest.command_code() {
             if set != command.code {
@@ -458,9 +459,13 @@ impl Running {
             (AuthRequirement::Password, Some(a)) => PolicyUse::Password(a),
             (_, None) => return Err(PolicyError::AuthValueRequired.into()),
         };
-        Ok(self
-            .session
-            .authorize(crypto, command, usage, self.run.nonce_len)?)
+        Ok(self.session.authorize_beside(
+            crypto,
+            command,
+            usage,
+            self.run.nonce_len,
+            encryption_nonce_tpm,
+        )?)
     }
 
     /// Whether the authorization of the next use needs the Names of the command's handles.

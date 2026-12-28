@@ -3,7 +3,7 @@
 use super::FailureKind;
 use super::exec::{Auth, Context, OperationCommand, exec};
 use super::op::{Flow, Step, Steps};
-use super::session::Cover;
+use super::session::Covers;
 use crate::commands::CommandLimits;
 use crate::constants::CommandCode;
 use crate::crypto::Crypto;
@@ -120,17 +120,14 @@ impl<'a> Given<'a> {
     }
 }
 
-/// Whether `command`, authorized by `auths`, would send a new authValue that `cover` does not hide. A command with no
+/// Whether `command`, authorized by `auths`, would send a new authValue that `covers` do not hide. A command with no
 /// authorization given is left to the check of their number.
-fn exposes<C: OperationCommand>(command: &C, auths: &[Auth<'_>], cover: Option<Cover>) -> bool {
-    command.sends_new_auth_value()
-        && auths.iter().any(|auth| match auth {
-            // Parameter encryption through a policy session is not built.
-            Auth::Password(_) | Auth::Policy { .. } => true,
-            Auth::Hmac { auth_value, .. } => {
-                !cover.is_some_and(|c| c.conceals(command, auth_value))
-            }
-        })
+pub(super) fn exposes<C: OperationCommand>(
+    command: &C,
+    auths: &[Auth<'_>],
+    covers: Covers,
+) -> bool {
+    command.sends_new_auth_value() && !auths.is_empty() && !covers.conceals(command, auths)
 }
 
 fn by_policy(auths: &[Auth<'_>]) -> bool {
@@ -151,8 +148,8 @@ impl<C: OperationCommand> Steps for SingleState<'_, C> {
         [self.auths.get(), &[]]
     }
 
-    fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
-        self.reply.is_none() && exposes(&self.command, self.auths.get(), cover)
+    fn exposes_new_auth(&self, covers: Covers) -> bool {
+        self.reply.is_none() && exposes(&self.command, self.auths.get(), covers)
     }
 
     fn uses_policy(&self) -> bool {
@@ -241,8 +238,8 @@ where
     }
 
     /// Only the load is made yet. The command `then` makes is asked about when it is.
-    fn exposes_new_auth(&self, cover: Option<Cover>) -> bool {
-        exposes(&self.load, &[self.parent_auth], cover)
+    fn exposes_new_auth(&self, covers: Covers) -> bool {
+        exposes(&self.load, &[self.parent_auth], covers)
     }
 
     fn uses_policy(&self) -> bool {

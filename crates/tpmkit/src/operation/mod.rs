@@ -9,23 +9,24 @@
 //! 3. There is no I/O, no executor and no flush on `Drop`: a caller that drops an operation before [`Next::Done`]
 //!    finds what is left in the TPM in [`Operation::live`].
 //!
-//! This part of the design is built: password authorization, one HMAC session ([`Op::in_session`], with parameter
-//! encryption) and one policy session ([`Op::in_policy_session`], with its assertions), in [`Single`], [`Authorized`],
+//! This part of the design is built: password authorization, up to two HMAC sessions that authorize
+//! ([`Op::in_session`], with parameter encryption, and [`Op::in_second_session`]), one HMAC session that only encrypts
+//! ([`Op::with_encryption_session`]) and one policy session ([`Op::in_policy_session`], with its assertions), in [`Single`], [`Authorized`],
 //! [`WithLoadedKey`] and [`Guarded`], with the commands of [`crate::object`] and, for signing, decryption and key
 //! agreement, of [`crate::operate`], and `TPM2_Quote` and `TPM2_Certify` of [`crate::attest`]. The operations of the key
 //! layer are made by [`crate::keys::KeyOps`].
 //!
-//! A command with two authorizations takes two passwords. With an HMAC session planned it is refused before anything is
-//! sent, since one session may appear only once in a command; so is one that the policy session would authorize in part,
-//! a form that is not built. A session of the caller's carried across operations and a separate encryption session are
-//! not built either.
+//! A command with two authorizations takes two passwords, or two HMAC sessions: one session may appear only once in a
+//! command, so with one planned it is refused before anything is sent. So is a command that the policy session would
+//! authorize in part, a form that is not built. A session of the caller's carried across operations is not built
+//! either. A password beside a session that authorizes or encrypts a command of the flow is refused.
 //!
 //! A policy session is started just before the command that uses it: `TPM2_StartAuthSession`, one command for each
 //! assertion, `TPM2_PolicyGetDigest` when asked, and the command. It is flushed on every path where a success did not
 //! close it.
 //!
-//! With a session the order is: `TPM2_StartAuthSession`, the flow's commands, and the flushes. The session is closed
-//! by its last command when that succeeds (`continueSession` CLEAR) and flushed otherwise. What an unsalted, unbound
+//! With sessions the order is: one `TPM2_StartAuthSession` for each HMAC session, the flow's commands, and the flushes.
+//! Each session is closed by the last command it is in when that succeeds (`continueSession` CLEAR) and flushed otherwise. What an unsalted, unbound
 //! session does not protect is said at [`SessionPlan`].
 //!
 //! The command and response buffers are secret-bearing: a password command holds the authValue, and a reply the

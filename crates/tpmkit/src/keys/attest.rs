@@ -121,8 +121,10 @@ impl KeyOps {
     }
 
     /// `TPM2_Certify`: `signer` signs a statement that `object` is loaded, naming it. `auths` authorize `object` (ADMIN
-    /// role: its authValue unless it has `adminWithPolicy`) and then `signer`. They are passwords: a session appears
-    /// only once in a command, so an operation given one is refused when it is run.
+    /// role: its authValue unless it has `adminWithPolicy`) and then `signer`. They are two passwords, or two
+    /// [`Auth::Hmac`] with [`Op::in_session`] for `object` and [`Op::in_second_session`] for `signer`: a session appears
+    /// only once in a command, so an operation given one session is refused when it is run. A policy session beside a
+    /// second authorization is not built.
     ///
     /// # Errors
     /// [`Error::Local`]: `signer` or the scheme does not allow this, or a size is outside `limits`.
