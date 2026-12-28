@@ -42,6 +42,7 @@ pub mod dangerous;
 mod drive;
 mod exec;
 mod flows;
+mod gate;
 mod guarded;
 mod object_commands;
 mod op;
@@ -57,6 +58,10 @@ pub use attest_commands::{CertifyKey, QuoteRegisters, SignedAttestation};
 pub use drive::{Buffers, RunError, run};
 pub use exec::{Auth, CommandHandle, OperationCommand, SensitiveParameters};
 pub use flows::{Authorized, KeepLoaded, LoadedObject, Single, WithLoadedKey};
+pub use gate::{
+    AttemptGate, CounterRead, DefineGate, GateCounters, GateDefinition, GateError, GateReport,
+    GatedUse, ReadGateCounters, UndefineGate,
+};
 pub use guarded::Guarded;
 pub use object_commands::{
     CreateKey, CreatePrimary, CreatedKey, CreatedPrimary, CreationRecord, EvictObject, FlushObject,

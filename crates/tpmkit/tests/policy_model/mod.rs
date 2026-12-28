@@ -3,6 +3,10 @@
 //! 18.7, 18.8, 19.6.5, 19.6.8; Part 3 5.6, 23.2.3, 23.6, 23.7, 23.11, 23.17, 23.18; the Part 4 code of the session
 //! checks). It is not a TPM and not a simulator: a pass says that the library agrees with this reading of the
 //! specification. Needs `mod support` beside it.
+//!
+//! It also keeps NV Indexes with a failure count (Part 1 37.2.6.6 and 37.2.8.2; Part 3 5.6, 31.3, 31.4, 31.6, 31.7,
+//! 31.13; `IsAuthValueAvailable`, `CheckAuthSession` and `IncrementLockout` of the Part 4 code), and decrypts an XOR
+//! encrypted first command parameter (Part 1 21.2).
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -15,6 +19,11 @@ use tpmkit::handles::Name;
 use tpmkit::transport::{Transport, TransportError};
 
 pub const RH_OWNER: u32 = 0x4000_0001;
+
+/// `TPM_RC_AUTH_UNAVAILABLE` and `TPM_RC_NV_UNINITIALIZED`.
+pub const AUTH_UNAVAILABLE: u32 = 0x0000_012F;
+pub const NV_UNINITIALIZED: u32 = 0x0000_014A;
+const NV_WRITTEN: u32 = 1 << 29;
 const RH_NULL: u32 = 0x4000_0007;
 const RS_PW: u32 = 0x4000_0009;
 
@@ -123,6 +132,41 @@ struct Session {
     command_code: Option<u32>,
     auth_value: bool,
     password: bool,
+    xor: bool,
+}
+
+/// An NV Index of the failure-count type.
+#[derive(Clone)]
+pub struct Index {
+    pub name_alg: u16,
+    pub attributes: u32,
+    pub policy: Vec<u8>,
+    /// The count and the limit; zero until written.
+    pub failures: u32,
+    pub limit: u32,
+}
+
+impl Index {
+    pub fn written(&self) -> bool {
+        self.attributes & NV_WRITTEN != 0
+    }
+
+    /// `TPMS_NV_PUBLIC`.
+    fn area(&self, handle: u32) -> Vec<u8> {
+        let mut area = handle.to_be_bytes().to_vec();
+        area.extend(self.name_alg.to_be_bytes());
+        area.extend(self.attributes.to_be_bytes());
+        area.extend(sized(&self.policy));
+        area.extend(8u16.to_be_bytes());
+        area
+    }
+
+    /// The Name, hashing the area without the size of its `TPM2B`, as the Part 4 code does.
+    fn name(&self, handle: u32) -> Name {
+        let mut name = self.name_alg.to_be_bytes().to_vec();
+        name.extend(hash(&[&self.area(handle)]));
+        Name::from_bytes(&name).unwrap()
+    }
 }
 
 #[derive(Clone)]
@@ -144,6 +188,8 @@ pub struct Model {
     /// The values of the PCR a `TPM2_PolicyPCR` selects, as one digest.
     pub pcr_digest: Vec<u8>,
     next: u32,
+    /// The NV Indexes; each is also an entity, which holds its authValue, Name and policy.
+    pub indexes: BTreeMap<u32, Index>,
     pub fault: Option<(CommandCode, Fault)>,
     pub sent: Vec<Vec<u8>>,
     /// Signatures made.
@@ -160,6 +206,7 @@ impl Model {
             read_public: Vec::new(),
             pcr_digest: Vec::new(),
             next: 0,
+            indexes: BTreeMap::new(),
             fault: None,
             sent: Vec::new(),
             signed: 0,
@@ -168,6 +215,22 @@ impl Model {
 
     pub fn insert(&mut self, handle: u32, entity: Entity) {
         self.entities.insert(handle, entity);
+    }
+
+    pub fn auth_of(&self, handle: u32) -> &[u8] {
+        &self.entities[&handle].auth
+    }
+
+    pub fn set_auth(&mut self, handle: u32, auth: &[u8]) {
+        self.entities.get_mut(&handle).unwrap().auth = auth.to_vec();
+    }
+
+    fn refresh(&mut self, handle: u32) {
+        let index = &self.indexes[&handle];
+        let (name, policy) = (index.name(handle), index.policy.clone());
+        let entity = self.entities.get_mut(&handle).unwrap();
+        entity.name = name;
+        entity.policy = policy;
     }
 
     /// The transient objects and the sessions still loaded.
@@ -202,11 +265,14 @@ impl Model {
         let nonce_caller = c.sized().to_vec();
         let encrypted = c.sized().to_vec();
         let kind = c.u8();
-        assert_eq!(
-            c.u16(),
-            Alg::NULL.raw(),
-            "no session of these tests encrypts"
-        );
+        let xor = match c.u16() {
+            a if a == Alg::NULL.raw() => false,
+            a => {
+                assert_eq!(a, Alg::XOR.raw(), "XOR is the one encryption of the model");
+                assert_eq!(c.u16(), Alg::SHA256.raw());
+                true
+            }
+        };
         assert_eq!(c.u16(), Alg::SHA256.raw());
         assert_eq!(c.0, b"");
         let mut seed = Vec::new();
@@ -242,6 +308,7 @@ impl Model {
                 key,
                 nonce_tpm: nonce_tpm.clone(),
                 digest: vec![0; 32],
+                xor,
                 ..Session::default()
             },
         );
@@ -350,16 +417,65 @@ impl Model {
                 (None, out)
             }
             CommandCode::CREATE => (None, Vec::new()),
+            CommandCode::NV_DEFINE_SPACE => {
+                let auth = p.sized().to_vec();
+                let mut area = In(p.sized());
+                let handle = area.u32();
+                let index = Index {
+                    name_alg: area.u16(),
+                    attributes: area.u32(),
+                    policy: area.sized().to_vec(),
+                    failures: 0,
+                    limit: 0,
+                };
+                assert_eq!(area.u16(), 8, "dataSize");
+                assert_eq!(area.0, b"");
+                let a = index.attributes;
+                assert_eq!((a >> 4) & 0xF, 8, "a failure count Index");
+                assert_ne!(a & (1 << 25), 0, "noDA");
+                assert_eq!(a & (1 << 2), 0, "authWrite");
+                assert_eq!(a & NV_WRITTEN, 0);
+                assert!(!self.indexes.contains_key(&handle));
+                let name = index.name(handle);
+                let policy = index.policy.clone();
+                self.indexes.insert(handle, index);
+                self.entities.insert(handle, Entity { name, auth, policy });
+                (None, Vec::new())
+            }
+            CommandCode::NV_WRITE => {
+                let data = p.sized().to_vec();
+                assert_eq!(p.u16(), 0, "offset");
+                let index = self.indexes.get_mut(&handles[1]).unwrap();
+                index.failures = u32::from_be_bytes(data[..4].try_into().unwrap());
+                index.limit = u32::from_be_bytes(data[4..].try_into().unwrap());
+                index.attributes |= NV_WRITTEN;
+                self.refresh(handles[1]);
+                (None, Vec::new())
+            }
+            CommandCode::NV_READ => {
+                assert_eq!((p.u16(), p.u16()), (8, 0), "size and offset");
+                let index = &self.indexes[&handles[1]];
+                let mut data = index.failures.to_be_bytes().to_vec();
+                data.extend(index.limit.to_be_bytes());
+                (None, sized(&data))
+            }
+            CommandCode::NV_UNDEFINE_SPACE => {
+                self.indexes.remove(&handles[1]).unwrap();
+                self.entities.remove(&handles[1]).unwrap();
+                (None, Vec::new())
+            }
             _ => panic!("the model does not run {code:?}"),
         }
     }
 
     #[allow(clippy::too_many_lines)] // the checks of one authorization, in the TPM's order
     fn authorized(&mut self, code: CommandCode, mut c: In<'_>, fault: Option<Fault>) -> Vec<u8> {
-        let count = if code == CommandCode::POLICY_SECRET {
-            2
-        } else {
-            1
+        let count = match code {
+            CommandCode::POLICY_SECRET
+            | CommandCode::NV_WRITE
+            | CommandCode::NV_READ
+            | CommandCode::NV_UNDEFINE_SPACE => 2,
+            _ => 1,
         };
         let handles: Vec<u32> = (0..count).map(|_| c.u32()).collect();
         let area_len = c.u32() as usize;
@@ -369,13 +485,40 @@ impl Model {
         let attributes = auth.u8();
         let sent = auth.sized().to_vec();
         assert_eq!(auth.0, b"", "one authorization");
-        let parameters = c.0.to_vec();
+        let mut parameters = c.0.to_vec();
         let entity = self.entities[&handles[0]].clone();
+
+        // An Index: what its attributes let be read, and whether its authValue is available (5.6; the Part 4 code).
+        let index = self.indexes.get(&handles[0]).cloned();
+        let by_policy = self
+            .sessions
+            .get(&session_handle)
+            .is_some_and(|s| s.kind == 1);
+        if let Some(index) = &index {
+            if code == CommandCode::NV_READ && by_policy && index.attributes & (1 << 19) == 0 {
+                return failed(AUTH_UNAVAILABLE);
+            }
+            if !by_policy && (!index.written() || index.failures >= index.limit) {
+                return failed(AUTH_UNAVAILABLE);
+            }
+        }
+        // A wrong authValue of an Index with `noDA` is `TPM_RC_BAD_AUTH`.
+        let wrong = if index.is_some() {
+            bad_auth()
+        } else {
+            auth_fail()
+        };
+        let count = |m: &mut Self, right: bool| {
+            if let Some(i) = m.indexes.get_mut(&handles[0]) {
+                i.failures = if right { 0 } else { i.failures + 1 };
+            }
+        };
 
         // the HMAC key, or `None` for a password
         let key = if session_handle == RS_PW {
             if trimmed(&sent) != trimmed(&entity.auth) {
-                return failed(auth_fail());
+                count(self, false);
+                return failed(wrong);
             }
             None
         } else {
@@ -429,11 +572,48 @@ impl Model {
             let nonce_tpm = &self.sessions[&session_handle].nonce_tpm;
             let empty = key.is_empty() && sent.is_empty();
             if !empty && sent != mac(key, &[&cp, &nonce_caller, nonce_tpm, &[attributes]]) {
-                return failed(auth_fail());
+                count(self, false);
+                return failed(wrong);
             }
+        }
+        // the authValue was used and was right
+        if !by_policy {
+            count(self, true);
         }
         if let Some(Fault::Error(refusal)) = fault {
             return failed(refusal);
+        }
+        // Reading the data of an Index that was never written.
+        if code == CommandCode::NV_READ && !self.indexes[&handles[1]].written() {
+            return failed(NV_UNINITIALIZED);
+        }
+        // `decrypt`: XOR obfuscation of the data of the first parameter.
+        if attributes & 0x20 != 0 {
+            let s = &self.sessions[&session_handle];
+            assert!(s.xor);
+            let mut value = s.key.clone();
+            value.extend(trimmed(&entity.auth));
+            let n = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+            let mut mask = Vec::new();
+            let mut i = 1u32;
+            while mask.len() < n {
+                let bits = u32::try_from(n * 8).unwrap().to_be_bytes();
+                mask.extend(mac(
+                    &value,
+                    &[
+                        &i.to_be_bytes(),
+                        b"XOR\0",
+                        &nonce_caller,
+                        &s.nonce_tpm,
+                        &bits,
+                    ],
+                ));
+                i += 1;
+            }
+            parameters[2..2 + n]
+                .iter_mut()
+                .zip(mask)
+                .for_each(|(d, m)| *d ^= m);
         }
 
         let (loaded, out) = self.run(code, &handles, &parameters);
@@ -507,6 +687,15 @@ impl Model {
                 }
             }
             CommandCode::READ_PUBLIC => frame(0x8001, 0, &self.read_public),
+            CommandCode::NV_READ_PUBLIC => {
+                let handle = c.u32();
+                let Some(index) = self.indexes.get(&handle) else {
+                    return failed(0x0000_018B);
+                };
+                let mut body = sized(&index.area(handle));
+                body.extend(sized(index.name(handle).as_bytes()));
+                frame(0x8001, 0, &body)
+            }
             _ if tag == 0x8002 => self.authorized(code, c, fault),
             _ => self.assertion(code, c, fault),
         }
