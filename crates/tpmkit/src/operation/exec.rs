@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use super::FailureKind;
+use super::policy::Running;
 use super::session::{Active, Request};
 use crate::auth::{AuthValue, PasswordAuthorization};
 use crate::commands::CommandLimits;
@@ -107,6 +108,13 @@ pub struct SensitiveParameters {
 pub enum Auth<'a> {
     /// The authValue itself, as `TPM_RS_PW`.
     Password(&'a AuthValue),
+    /// The operation's policy session ([`super::Op::in_policy_session`]), which satisfies the entity's `authPolicy`.
+    /// One authorization of an operation may be this.
+    Policy {
+        /// The authValue of the entity, given exactly when the plan asserts `TPM2_PolicyAuthValue` or
+        /// `TPM2_PolicyPassword`.
+        auth_value: Option<&'a AuthValue>,
+    },
     /// An HMAC by the operation's session ([`super::Op::in_session`]). The authValue is not sent.
     Hmac {
         /// The authValue of the entity.
@@ -123,8 +131,20 @@ pub struct Sent {
     pub(super) len: usize,
     pub(super) auths: usize,
     pub(super) response_handles: usize,
-    /// Authorized by the session, so the reply carries an HMAC.
-    pub(super) hmac: bool,
+    pub(super) by: By,
+    /// A policy command of the operation's plan, not one of the flow's.
+    pub(super) assertion: bool,
+}
+
+/// How a command that was made is authorized, which says how its reply is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// Password blocks, or none.
+    Password,
+    /// The HMAC session.
+    Hmac,
+    /// The policy session.
+    Policy,
 }
 
 /// What making a command takes besides the command and its authorizations.
@@ -132,6 +152,7 @@ pub struct Context<'c> {
     pub(super) limits: &'c CommandLimits,
     pub(super) crypto: &'c mut dyn Crypto,
     pub(super) session: Option<&'c mut Active>,
+    pub(super) policy: Option<&'c mut Running>,
     /// [`super::dangerous::cleartext_auth`] was called.
     pub(super) expose_new_auth: bool,
 }
@@ -188,6 +209,7 @@ fn refuse_exposed_new_auth<C: OperationCommand>(
 
 /// Make `command` with `auths` in `out`. `last` says that no later command of the operation uses the session, and
 /// `loaded` is a key whose Name the operation knows.
+#[allow(clippy::too_many_lines)] // one ordered sequence: check, marshal, authorize, frame
 pub(super) fn exec<C: OperationCommand>(
     command: &C,
     auths: &[Auth<'_>],
@@ -243,7 +265,30 @@ pub(super) fn exec<C: OperationCommand>(
         )
         .map_err(FailureKind::Build)
     };
-    let len = if hmac {
+    let policy = auths.iter().any(|a| matches!(a, Auth::Policy { .. }));
+    let len = if policy {
+        let &[Auth::Policy { auth_value }] = auths else {
+            return Err(session_failure(SessionError::SessionCount { count: given }));
+        };
+        let Some(running) = context.policy.as_deref_mut() else {
+            return Err(session_failure(SessionError::AuthorizationForm));
+        };
+        // A password is compared, not hashed with the Names.
+        let names = if running.hashes_names() {
+            names(&handles, loaded).map_err(session_failure)?
+        } else {
+            Vec::new()
+        };
+        let parts = CommandParts {
+            code: command.code(),
+            names: &names,
+            parameters: parameters.expose(),
+        };
+        let authorization = running
+            .authorize(context.crypto, &parts, auth_value)
+            .map_err(FailureKind::Command)?;
+        frame(&[authorization.block()], parameters.expose())?
+    } else if hmac {
         // One session, so one authorization a command.
         let &[Auth::Hmac { auth_value, target }] = auths else {
             return Err(session_failure(SessionError::SessionCount { count: given }));
@@ -283,7 +328,7 @@ pub(super) fn exec<C: OperationCommand>(
             .iter()
             .filter_map(|a| match a {
                 Auth::Password(value) => Some(PasswordAuthorization::new(value).block()),
-                Auth::Hmac { .. } => None,
+                Auth::Hmac { .. } | Auth::Policy { .. } => None,
             })
             .collect();
         frame(&blocks, parameters.expose())?
@@ -293,6 +338,13 @@ pub(super) fn exec<C: OperationCommand>(
         len,
         auths: required,
         response_handles: command.response_handles(),
-        hmac,
+        by: if policy {
+            By::Policy
+        } else if hmac {
+            By::Hmac
+        } else {
+            By::Password
+        },
+        assertion: false,
     })
 }

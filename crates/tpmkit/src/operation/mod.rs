@@ -9,11 +9,15 @@
 //! 3. There is no I/O, no executor and no flush on `Drop`: a caller that drops an operation before [`Next::Done`]
 //!    finds what is left in the TPM in [`Operation::live`].
 //!
-//! This part of the design is built: password authorization and one HMAC session ([`Op::in_session`], with parameter
-//! encryption), in [`Single`], [`Authorized`] and [`WithLoadedKey`], with the commands of [`crate::object`] and, for
-//! signing, decryption and key agreement, of [`crate::operate`]. Policy sessions, a session of the caller's carried
+//! This part of the design is built: password authorization, one HMAC session ([`Op::in_session`], with parameter
+//! encryption) and one policy session ([`Op::in_policy_session`], with its assertions), in [`Single`], [`Authorized`] and [`WithLoadedKey`], with the commands of [`crate::object`] and, for
+//! signing, decryption and key agreement, of [`crate::operate`]. A session of the caller's carried
 //! across operations, a separate encryption session and two authorizations in one command are not. The operations of
 //! the key layer are made by [`crate::keys::KeyOps`].
+//!
+//! A policy session is started just before the command that uses it: `TPM2_StartAuthSession`, one command for each
+//! assertion, `TPM2_PolicyGetDigest` when asked, and the command. It is flushed on every path where a success did not
+//! close it.
 //!
 //! With a session the order is: `TPM2_StartAuthSession`, the flow's commands, and the flushes. The session is closed
 //! by its last command when that succeeds (`continueSession` CLEAR) and flushed otherwise. What an unsalted, unbound
@@ -35,6 +39,7 @@ mod flows;
 mod object_commands;
 mod op;
 mod operate_commands;
+mod policy;
 mod session;
 
 use alloc::vec::Vec;
@@ -50,6 +55,7 @@ pub use object_commands::{
 };
 pub use op::Op;
 pub use operate_commands::{DecryptRsa, SharePoint, SignDigest};
+pub use policy::{PolicyAssertion, PolicyPlan, TrialDigest};
 pub use session::{Protection, SessionPlan};
 
 use crate::commands::{CommandLimits, ResponseError, TpmError};

@@ -9,6 +9,8 @@
 //!
 //! No variant holds command octets, reply octets or a secret, and nothing here sends anything again.
 
+use crate::policy::PolicyError;
+use crate::policy_assert::AssertError;
 use core::convert::Infallible;
 use core::fmt;
 
@@ -121,6 +123,10 @@ pub enum Cause {
     Stored(StoredError),
     /// A key template, or an authValue for it.
     Template(TemplateError),
+    /// A policy session's assertions or digest.
+    Policy(PolicyError),
+    /// The reply to a policy assertion.
+    Assert(AssertError),
 }
 
 macro_rules! cause_from {
@@ -146,7 +152,9 @@ cause_from!(
     AuthValueError => Passphrase,
     CryptoError => Crypto,
     StoredError => Stored,
-    TemplateError => Template
+    TemplateError => Template,
+    PolicyError => Policy,
+    AssertError => Assert
 );
 
 impl Cause {
@@ -170,6 +178,7 @@ impl Cause {
                 | Self::Name(NameError::Crypto(_))
                 | Self::Object(ObjectError::Name(NameError::Crypto(_)))
                 | Self::Session(SessionError::Crypto(_))
+                | Self::Policy(PolicyError::Crypto(_))
         )
     }
 }
@@ -326,6 +335,8 @@ impl fmt::Display for Cause {
             Self::Crypto(e) => e.fmt(f),
             Self::Stored(e) => e.fmt(f),
             Self::Template(e) => e.fmt(f),
+            Self::Policy(e) => e.fmt(f),
+            Self::Assert(e) => e.fmt(f),
         }
     }
 }

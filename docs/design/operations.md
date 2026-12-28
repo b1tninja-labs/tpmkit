@@ -18,7 +18,7 @@ in place of `SessionId`, `SessionPlan::Existing` and a `sessions` field, none of
 its operation, and `HmacSession::retract` of 2.2 was not needed. The session does the decrypting and encrypting too (no
 separate session), for what a command names in `OperationCommand::sensitive_parameters`; the order of 5 is
 `session::authorize_command`'s. One command takes one authorization. Every authorization of an operation with a session
-is `Auth::Hmac`: a password beside it is refused before anything is sent. A success reply that fails its checks is
+is `Auth::Hmac` or the policy session's `Auth::Policy` (5.1): a password beside it is refused before anything is sent. A success reply that fails its checks is
 `FailureKind::Session`, `attempt` `Unknown`, and the session is flushed even when the command cleared
 `continueSession`, since an unverified reply cannot say the TPM closed it (that flush is then refused and reported).
 
@@ -318,27 +318,31 @@ and the direction, without access to the framing.
 
 ### 5.1 Policy sessions
 
-`policy.rs` tracks a digest and builds assertion commands; it holds no handle or nonce, and `SessionStart` refuses a
-policy session type. The plug is:
+`policy.rs` tracks a digest and builds assertion commands; `session::PolicyStart` and `PolicyAuthSession` hold the
+handle and nonces (`SessionStart` still refuses a policy or trial type). Built in `src/operation/policy.rs`:
 
 ```rust
 pub struct PolicyPlan<'a> {
-    pub start: StartParameters<'a>,             // session type POLICY
+    pub start: StartParameters<'a>,             // session type POLICY, or TRIAL for TrialDigest
     pub nonce_len: usize,
     pub assertions: &'a [PolicyAssertion<'a>],  // one command each, in order
+    pub auth_policy: Option<&'a [u8]>,          // the digest the plan must arrive at
     pub check_digest: bool,                     // adds TPM2_PolicyGetDigest and compares
 }
 ```
 
-The flow starts the session, sends one command per assertion while updating a `policy::PolicySession`, optionally
-compares digests, then uses the session once with `continueSession` CLEAR. What goes in the `hmac` field follows
-`PolicySession::auth_requirement()`: `Password` sends the authValue as a password; `AuthValue` computes an HMAC that
-includes it; `None` is **not known** from anything read here. An assertion that itself needs authorization
-(`PolicySecret`) is an `Exec` with its own `Auth`.
-
-Blocked until: `session.rs` starts policy sessions and authorizes with them, the policy HMAC rules are read, and the
-missing wire builders exist. Until then `Auth::Policy` is not offered; adding it later adds a variant, so `Auth` is
-`#[non_exhaustive]`. A policy session is not kept across operations in this design.
+`Op::in_policy_session(&plan)` with exactly one `Auth::Policy { auth_value }` per operation. Everything that can be
+known is checked before anything is sent: the client digest against `auth_policy`, whether the assertions ask for an
+authValue against whether one was given, and the `PolicySecret` authorizations. A `PolicyCommandCode` that names
+another command is refused before that command is sent. The session is started just before the command that uses it
+(after the load in `WithLoadedKey`), used once with `continueSession` CLEAR, and flushed on every path on which the TPM
+did not close it. `PolicyAuthValue` adds the authValue to the HMAC key; `PolicyPassword` sends it in the `hmac` field
+and the reply's `hmac` must be empty, so that reply is not authenticated; with neither the HMAC is keyed by the session
+key alone. `PolicySecret` is authorized by a password or by the operation's HMAC session, not by another policy
+session, and is sent with an empty `nonceTPM` and `cpHashA` and no expiration. No parameter is encrypted through a
+policy session, so a new authValue under one is refused unless `operation::dangerous::cleartext_auth` is used.
+`TrialDigest` runs a trial plan and gives the digest. A policy session is not kept across operations. Never run against
+a TPM.
 
 ## 6. Flows
 

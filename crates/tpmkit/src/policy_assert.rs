@@ -719,6 +719,14 @@ pub fn parse_policy_secret_response<'a>(
     authorized(resp.parameters, AuthTicketKind::Secret, limits)
 }
 
+/// Check that the parameters of a `TPM2_PolicySecret` response, without their frame, parse.
+pub(crate) fn check_secret_parameters(
+    parameters: &[u8],
+    limits: &CommandLimits,
+) -> Result<(), AssertError> {
+    authorized(parameters, AuthTicketKind::Secret, limits).map(|_| ())
+}
+
 /// Parse the response of `TPM2_PolicyTicket`, `TPM2_PolicyAuthorize`, `TPM2_PolicyAuthorizeNV` or
 /// `TPM2_PolicyTemplate` (Tables 129, 151, 163, 161): success and no parameters.
 ///

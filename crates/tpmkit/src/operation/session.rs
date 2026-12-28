@@ -139,13 +139,9 @@ impl OwnedStart {
         )
     }
 
-    /// The `TPM2_StartAuthSession` to send and what finishes it.
-    pub(super) fn start(
-        &self,
-        crypto: &mut dyn Crypto,
-        knobs: SessionKnobs,
-    ) -> Result<(SessionStart, Terms), SessionError> {
-        let params = StartParameters {
+    /// The parameters of the start, borrowed from the copy.
+    pub(super) fn params(&self) -> StartParameters<'_> {
+        StartParameters {
             session_type: self.session_type,
             auth_hash: self.auth_hash,
             bind: match &self.bind {
@@ -164,7 +160,16 @@ impl OwnedStart {
                     encrypted,
                 },
             },
-        };
+        }
+    }
+
+    /// The `TPM2_StartAuthSession` to send and what finishes it.
+    pub(super) fn start(
+        &self,
+        crypto: &mut dyn Crypto,
+        knobs: SessionKnobs,
+    ) -> Result<(SessionStart, Terms), SessionError> {
+        let params = self.params();
         let mut start = SessionStart::new(crypto, knobs, &params, self.nonce_len)?;
         if let Protection::Parameters { symmetric, knobs } = self.protection {
             start = start.with_symmetric(symmetric)?;
