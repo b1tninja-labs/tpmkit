@@ -100,7 +100,8 @@ the designed choice or leaves a knob and no owner decision is recorded.
   and notes that cite 01.38 record what was read then. Later revisions are reached by asking the TPM
   (`TPM_CAP_COMMANDS`, `TPM_CAP_ALGS`, `TestParms`), never by the revision number, and unknown values are carried as
   data. Anything a row takes from 01.83 or Version 185 says so. `no_std`
-  with `alloc`: **decided 2026-12-17** (`#![no_std]`, `extern crate alloc`, a default `std` feature only for `std::error::Error`),
+  with `alloc`: **decided 2026-12-17** (`#![no_std]`, `extern crate alloc`, a default `std` feature only for `std::error::Error`;
+  since `core::error::Error` is within the MSRV the impls no longer depend on it),
   so firmware and kernel callers are not excluded.
 - **D3. Crate split.** The scaffold is one crate, `tpmkit`, for the core. Whether marshalling is split from sessions,
   as `cardkit` splits `apdu-core` and `apdu-exchange`, is decided when the second part has code.

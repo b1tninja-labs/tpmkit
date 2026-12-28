@@ -157,9 +157,8 @@ impl fmt::Display for StructError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for StructError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for StructError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Marshal(e) => Some(e),
             Self::Unsupported { .. } => None,

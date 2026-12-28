@@ -24,8 +24,7 @@ use tpmkit::session::{AuthTrim, EmptyKeyHmac, SessionKnobs};
 use tpmkit::structs::StructLimits;
 use tpmkit::transport::Transport;
 
-/// The error of an example. `RunError` and `Failure` implement neither `Display` nor `Error`, so they go through
-/// `Debug`.
+/// The error of an example: every error of the library converts into it with `?`.
 pub type ExampleError = Box<dyn std::error::Error>;
 
 /// The key layer. The specification does not say in words how a Name hashes a public area, so the caller chooses;
@@ -68,6 +67,7 @@ pub fn drive<T, O>(
 ) -> Result<Completed<O::Output>, ExampleError>
 where
     T: Transport + ?Sized,
+    T::Error: 'static,
     O: Operation,
 {
     let limits = CommandLimits::unbounded();
@@ -89,7 +89,7 @@ where
         command: &mut command,
         response: &mut response,
     };
-    let done = run(transport, operation, &mut env, buffers).map_err(|e| format!("{e:?}"))?;
+    let done = run(transport, operation, &mut env, buffers)?;
     // A flush that fails after a success is reported here and nowhere else.
     if !done.cleanup.left_behind.is_empty() {
         eprintln!("left in the TPM: {:?}", done.cleanup.left_behind);

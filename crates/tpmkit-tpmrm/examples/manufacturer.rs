@@ -9,7 +9,10 @@ use tpmkit::transport::Transport;
 use tpmkit_tpmrm::MAX_MESSAGE;
 
 /// One `TPM2_GetCapability`, over any transport.
-fn manufacturer<T: Transport>(transport: &mut T) -> Result<(), String> {
+fn manufacturer<T: Transport>(transport: &mut T) -> Result<(), Box<dyn std::error::Error>>
+where
+    T::Error: 'static,
+{
     let mut command = [0; 64];
     let mut response = [0; MAX_MESSAGE];
     let reply = get_capability(
@@ -20,8 +23,7 @@ fn manufacturer<T: Transport>(transport: &mut T) -> Result<(), String> {
         Property::MANUFACTURER.raw(),
         1,
         &CommandLimits::unbounded(),
-    )
-    .map_err(|e| format!("{e:?}"))?;
+    )?;
     println!("{reply:?}");
     Ok(())
 }

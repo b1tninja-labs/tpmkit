@@ -183,8 +183,7 @@ impl fmt::Display for TemplateError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for TemplateError {}
+impl core::error::Error for TemplateError {}
 
 /// A key to be created. It has no `Default` and no constructor that fills anything in: every field is the caller's
 /// choice.

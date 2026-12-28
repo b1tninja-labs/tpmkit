@@ -135,9 +135,8 @@ impl fmt::Display for AsymError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for AsymError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for AsymError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Operate(e) => Some(e),
             _ => None,

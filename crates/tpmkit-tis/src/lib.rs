@@ -20,9 +20,6 @@
 
 #![no_std]
 
-#[cfg(feature = "std")]
-extern crate std;
-
 mod crb;
 mod error;
 mod fifo;

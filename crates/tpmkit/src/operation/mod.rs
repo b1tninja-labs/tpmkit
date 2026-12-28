@@ -258,6 +258,57 @@ impl Failure {
     }
 }
 
+/// What went wrong, the command concerned, and how many resources the cleanup left loaded.
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.kind.fmt(f)?;
+        if let Some(at) = self.at {
+            write!(f, " (command {:#010x})", at.code.raw())?;
+        }
+        match self.cleanup.left_behind.len() {
+            0 => Ok(()),
+            n => write!(f, "; {n} left loaded"),
+        }
+    }
+}
+
+/// The source is the module error behind [`Failure::kind`], when there is one.
+impl core::error::Error for Failure {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        core::error::Error::source(&self.kind)
+    }
+}
+
+impl fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Build(e) => write!(f, "command did not build: {e}"),
+            Self::Marshal(e) => write!(f, "parameters did not marshal: {e}"),
+            Self::Command(c) => write!(f, "command not made: {c}"),
+            Self::Response(e) => e.fmt(f),
+            Self::Session(e) => write!(f, "session check failed: {e}"),
+            Self::Reply(c) => write!(f, "unusable reply: {c}"),
+            Self::NameMismatch => f.write_str("the loaded object does not have the expected Name"),
+            Self::TransportLost => f.write_str("the exchange was lost"),
+            Self::Cancelled => f.write_str("cancelled"),
+            Self::Misuse => f.write_str("operation methods called out of order"),
+        }
+    }
+}
+
+impl core::error::Error for FailureKind {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Build(e) => Some(e),
+            Self::Marshal(e) => Some(e),
+            Self::Command(c) | Self::Reply(c) => Some(c),
+            Self::Response(e) => Some(e),
+            Self::Session(e) => Some(e),
+            Self::NameMismatch | Self::TransportLost | Self::Cancelled | Self::Misuse => None,
+        }
+    }
+}
+
 /// What went wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

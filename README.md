@@ -12,7 +12,7 @@ unproven: do not use it on a TPM whose contents or lockout state matter.
 
 | Crate | What it is | Needs |
 |---|---|---|
-| `tpmkit` | The protocol: structures, commands, sessions, operations, the key layer, the `Transport` and `Crypto` traits | `alloc` (`no_std`; the default `std` feature adds `std::error::Error`) |
+| `tpmkit` | The protocol: structures, commands, sessions, operations, the key layer, the `Transport` and `Crypto` traits | `alloc` (`no_std`) |
 | `tpmkit-tpmrm` | Transport over the Linux resource-managed device, `/dev/tpmrm0` | `std`; the device can be opened on Linux only |
 | `tpmkit-sim` | Transport over the TCP sockets of a TPM simulator that you run yourself | `std` |
 | `tpmkit-tis` | Transport over the FIFO (TIS) and CRB register interfaces; you supply register access and a clock | `no_std`, no allocator |
@@ -51,6 +51,10 @@ There is no Windows (TBS) transport.
 ## Use
 
 The crates are not published (`publish = false` until decision D1 in `ROADMAP.md`). Depend on them by path or git.
+
+Every error type implements `Display` and `core::error::Error`, so `?` works into `Box<dyn Error>` (for the generic
+ones, when the transport's error is `'static`). A failed `operation::run` is a `RunError`; its `key_error` method says
+what the failure means without consuming it.
 
 The examples build with `cargo test`, without a TPM or a simulator:
 

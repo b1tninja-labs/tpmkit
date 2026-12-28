@@ -207,6 +207,32 @@ const REJECTED: [ResponseCode; 12] = [
     ResponseCode::TICKET,
 ];
 
+impl core::error::Error for StoredError {}
+
+impl core::error::Error for Cause {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Object(e) => Some(e),
+            Self::Operate(e) => Some(e),
+            Self::Utility(e) => Some(e),
+            Self::Session(e) => Some(e),
+            Self::Response(e) => Some(e),
+            Self::Framing(e) => Some(e),
+            Self::Struct(e) => Some(e),
+            Self::Marshal(e) => Some(e),
+            Self::Name(e) => Some(e),
+            Self::Handle(e) => Some(e),
+            Self::Passphrase(e) => Some(e),
+            Self::Crypto(e) => Some(e),
+            Self::Stored(e) => Some(e),
+            Self::Template(e) => Some(e),
+            Self::Attest(e) => Some(e),
+            Self::Policy(e) => Some(e),
+            Self::Assert(e) => Some(e),
+        }
+    }
+}
+
 impl<E> Error<E> {
     /// A failure that is not the TPM's doing: refused before sending, bad input, stored bytes, the caller's crypto.
     #[must_use]
@@ -374,5 +400,19 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
     }
 }
 
-#[cfg(feature = "std")]
-impl<E: fmt::Debug> std::error::Error for Error<E> {}
+impl<E: fmt::Debug> core::error::Error for Error<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Malformed(c) | Self::Local(c) => Some(c),
+            Self::AuthFailed { error, .. }
+            | Self::Locked(error)
+            | Self::PolicyFailed(error)
+            | Self::Rejected(error)
+            | Self::Exhausted(error)
+            | Self::NoResult(error)
+            | Self::Tpm(error) => Some(error),
+            // `E` is only `Debug`: match on the variant to reach it.
+            Self::Transport(_) | Self::Unsupported(_) => None,
+        }
+    }
+}

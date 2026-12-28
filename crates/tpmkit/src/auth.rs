@@ -64,8 +64,7 @@ impl fmt::Display for AuthValueError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for AuthValueError {}
+impl core::error::Error for AuthValueError {}
 
 /// An `authValue`: the secret that authorizes an entity. Redacts in `Debug`, no `Display`, no `Clone`, wiped on drop.
 #[derive(Debug)]
@@ -321,8 +320,7 @@ impl fmt::Display for AuthResponseError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for AuthResponseError {}
+impl core::error::Error for AuthResponseError {}
 
 /// Check the authorization blocks of a response against the password authorizations of the command (Part 1 Table 13).
 ///

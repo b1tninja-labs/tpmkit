@@ -74,7 +74,10 @@ pub fn sign_under_hmac<T: Transport, C: Crypto>(
     crypto: &mut C,
     auth: &AuthValues,
     digest: &[u8; 32],
-) -> Result<Signature, ExampleError> {
+) -> Result<Signature, ExampleError>
+where
+    T::Error: 'static,
+{
     let ops = key_ops();
     let plan = session_plan();
 
