@@ -1,7 +1,7 @@
 # Instructions for coding agents
 
 `tpmkit` is a Rust workspace (edition 2024, MSRV 1.85) for a TPM 2.0 protocol library: command and response
-marshalling, handles, sessions and authorization, with a `Transport` trait and no I/O in the core crate. `PLAN.md` is
+marshalling, handles, sessions and authorization, with a `Transport` trait and no I/O in the default build. `PLAN.md` is
 the design and the ladder, `ROADMAP.md` the obligation matrix and the open owner decisions, `docs/sources.md` the
 specification spine and what was read. This file takes precedence over `D:\code\AGENTS.md` for work in this project.
 Read `docs/layout.md` before adding modules.
@@ -18,7 +18,11 @@ Run these from this directory, never from `D:\code`; all of these must pass befo
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
+    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --all-targets --no-default-features --features tis -- -D warnings
+    cargo test --all-features    # the transports' tests run only with their features
     cargo doc --no-deps          # with RUSTDOCFLAGS=-D warnings
+    cargo doc --no-deps --all-features    # the same
     python tools/gen_constants.py --check    # generated constants match the CSV (needs rustfmt on PATH)
 
 `python -m projecthub shells verify --rust D:/code/tpmkit` runs the gate set in one pass. CI also builds on Rust 1.85.
@@ -31,8 +35,9 @@ Run these from this directory, never from `D:\code`; all of these must pass befo
    than guess.
 2. **The matrix and the code agree.** `ROADMAP.md` rows are `Status | Obligation | Anchor | Test`. A row is `[ok]`
    only when the test it names exists and would fail if the behaviour regressed.
-3. **The core crate holds no I/O.** A transport is a separate crate that depends on the core. Nothing in the core opens
-   a file, a socket or a device, or links a foreign library.
+3. **The core holds no I/O by default.** A transport is a feature that is off by default (`tis`, `tpmrm`, `sim`); one
+   that needs `unsafe` is a separate crate. Outside those features nothing opens a file, a socket or a device, and
+   nothing in the crate links a foreign library.
 4. **Specification text is not held here.** Cite by reference; vectors taken from a document's own examples are cited
    by section, and a vector built by hand is labelled constructed.
 5. **Third-party TPM stacks and simulators are not wrapped and not copied from** (the `rdpkit` rule). Reading one to find
