@@ -80,7 +80,7 @@ Limits, all from the owner steer or the existing invariants:
 
 - No PIV, APDU, CCID, slot, retry counter, certificate or card-standard algorithm table in `tpmkit`. The caller names
   the key's algorithm by parameters of the TPM's own vocabulary, not by a card standard's.
-- No I/O in the core (invariant 3). Transports are separate crates.
+- No I/O in the core by default (invariant 3). Transports are features that are off by default.
 - The library does not decide *why* a use is authorized. It takes the caller's authorization and reports the TPM's
   verdict faithfully.
 - No policy about where a key blob is stored. `tpmkit` hands back bytes; the caller stores them.
@@ -108,7 +108,7 @@ exists, and the rest follow the ladder.
         |  command bytes out, response bytes in
  Transport trait (one exchange)                          <- core, no I/O
         |
- tpmkit-sim | tpmkit-tpmrm | tpmkit-tbs | tpmkit-tis     <- separate crates
+ sim | tpmrm | tis (features of tpmkit) | tpmkit-tbs (planned crate)
 ```
 
 ### 2.1 Sans-I/O: operations are values, a driver runs them
@@ -452,7 +452,7 @@ not in code. No adapter exists. `tpmkit` and `cardkit` do not depend on each oth
       cardkit workspace                                  tpmkit workspace
   apdu-core  piv-model  piv-applet  (KeyBackend trait)       tpmkit (object, operate, sessions, Transport)
         \         |          /                                      |
-         \        |         /                          tpmkit-sim | -tpmrm | -tis   (-tbs planned)
+         \        |         /                          sim | tpmrm | tis features   (tpmkit-tbs planned)
           +-------+--------+                                       |
                   |                                                |
         ADAPTER  (implements KeyBackend; calls ::object, ::operate) <-+
@@ -466,7 +466,7 @@ not in code. No adapter exists. `tpmkit` and `cardkit` do not depend on each oth
   `piv-applet.md` still lists it open): a module of the card emulator's composition root (the binary or crate that wires
   reader, applet, backend and transport together already depends on every piece), not a crate here; it is promoted to its
   own crate only when a second consumer wants it.
-- The adapter needs `std` (key store file, transport crates). Both cores are `no_std`; `tpmkit` needs `alloc` (D2) and
+- The adapter needs `std` (key store file, the transport features). Both cores are `no_std`; `tpmkit` needs `alloc` (D2) and
   `piv-applet` allocates nothing.
 
 ### 8.2 `KeyBackend` onto `tpmkit::keys`
@@ -577,13 +577,13 @@ Invariants 2 and 7: a row is `[ok]` only with a test that would fail on regressi
    response with placeholder values (e.g. "a 20-octet random value"), not byte-exact vectors. They illustrate offsets
    and sizes and may be used as layout checks, **not** as test vectors. Any other worked example in P1/P3 is `[open]`; a
    test uses it only after it is read and cites its section.
-3. **Simulator-backed integration tests** (`tests/keys_sim.rs`, crate `tpmkit-sim`): create a primary, create and load a
+3. **Simulator-backed integration tests** (`tests/keys_sim.rs`, feature `sim`): create a primary, create and load a
    child, sign a digest and verify the signature **with a library that is not tpmkit**, persist and re-open, flush,
    exercise each error class (wrong password counted vs not, wrong scheme, wrong digest size, missing attribute). These
    are the first real checks of the key API and the only way to assert "determinism" of `create_primary` (same template,
    same object, P3 §24.1). **The peer is decided (D7, 2026-12-17): the TCG reference
    simulator `ms-tpm-20-ref` first, `swtpm` as a second peer on Linux; neither has been run.** Properties wanted from a
-   peer: a socket or in-process interface that `tpmkit-sim` can frame from *its* documentation; a
+   peer: a socket or in-process interface that `tpmkit::sim` can frame from *its* documentation; a
    deterministic or resettable state so a seed change can be provoked; the ability to set dictionary-attack parameters
    (to test `Locked`); a build that can be fetched in CI. A candidate may not be adopted by reading its source into our
    code (invariant 5); reading it to find an error in our reading of TCG is allowed.
@@ -592,7 +592,7 @@ Invariants 2 and 7: a row is `[ok]` only with a test that would fail on regressi
    hardware TPM is a separate peer: a hardware-only test is a separate row and is never in default CI. A test against a
    simulator is never reported as a result about hardware.
 5. **Adapter conformance lives with the adapter.** The test that a `KeyBackend` implementor behaves as the applet needs
-   (for a given `KeyBackend`) is written in the adapter's crate against `tpmkit-sim`; `tpmkit` has no test that mentions a
+   (for a given `KeyBackend`) is written in the adapter's crate against `tpmkit::sim`; `tpmkit` has no test that mentions a
    card. The card side's software backend (decision V3 of `piv-applet.md`) is the reference the TPM adapter is compared
    with: the same applet tests run against both, so a difference is the adapter's fault or a TPM fact, not an applet one.
 6. Negative tests come first for authorization: a wrong password is `AuthFailed` and counted; the same wrong password
@@ -741,7 +741,7 @@ Notes K to N in `tpm-keys-readnotes/`. Same caveats as sections 12 and 13.
   tables disagree on the interface-ID register width; some offsets in two tables are typos. Errata 4 (the CRB seize path)
   and 5 (a reserved offset) apply. **Evidence for D6**, from the agent's reading and not decided: a register-level protocol
   engine behind a caller-supplied memory-access trait is specified completely and needs no I/O of its own, so it fits the
-  core-has-no-I/O rule (D6 was decided on 2026-12-17: `tpmkit-tis` is in scope); discovering the base address, parsing the ACPI table and sharing the device with an OS driver are
+  core-has-no-I/O rule (D6 was decided on 2026-12-17: `tpmkit::tis` is in scope); discovering the base address, parsing the ACPI table and sharing the device with an OS driver are
   not specified in PTP and stay out of scope. Not read: interrupts (§6.6), the FIFO locality-usage table (§6.7), the SPI and
   I2C chapters, PTP 1.06.
 - **OS transports (N).** Linux resource-managed device: **no local source** (the kernel documentation under
@@ -834,7 +834,7 @@ fetcher, so **their facts are UNVERIFIED until re-read on the raw page or a loca
   and every reply ends in a four-byte zero status; most integers are big-endian with two host-order exceptions; a
   platform port carries power, NV and cancel signals; NV state lives in a file in the working directory, so each test uses a
   fresh directory. swtpm's data socket carries raw TPM bytes with a separate control protocol, so the two are different
-  `tpmkit-sim` framings. The IBM simulator uses the same protocol family and serves one client. No Rust-native simulator
+  `tpmkit::sim` framings. The IBM simulator uses the same protocol family and serves one client. No Rust-native simulator
   was found. **Unverified:** dictionary-attack, clear, PIN Fail and policy behaviour on any simulator (only the commands'
   presence was seen), Windows build, the licence texts. D7 was decided on 2026-12-17 (section 9 item 3); the lockout and PIN Fail
   tests still have to be run against the peer.

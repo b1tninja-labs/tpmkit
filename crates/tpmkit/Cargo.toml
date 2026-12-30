@@ -4,13 +4,55 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "A TPM 2.0 protocol library: command and response marshalling, handles, sessions and authorization; no I/O in the core crate"
+description = "A TPM 2.0 protocol library: command and response marshalling, handles, sessions and authorization; no I/O unless a transport feature is on"
 readme = "../../README.md"
 publish = false # remove once the name is confirmed free: python -m projecthub shells names --crates tpmkit
 
 [features]
 default = ["std"]
 std = []
+# The transports, none on by default: the default build does no I/O.
+# `tis`: the FIFO and CRB register interfaces, `no_std`, no allocator of its own.
+tis = []
+# `tpmrm`: the Linux resource-managed character device (opening it exists on Linux only).
+tpmrm = ["std"]
+# `sim`: the TCP sockets of a TPM simulator.
+sim = ["std"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[example]]
+name = "manufacturer"
+required-features = ["tpmrm"]
+
+[[example]]
+name = "startup"
+required-features = ["sim"]
+
+[[test]]
+name = "sim_loopback"
+required-features = ["sim"]
+
+[[test]]
+name = "sim_real_simulator"
+required-features = ["sim"]
+
+[[test]]
+name = "tis_crb"
+required-features = ["tis"]
+
+[[test]]
+name = "tis_fifo"
+required-features = ["tis"]
+
+[[test]]
+name = "tpmrm_fake"
+required-features = ["tpmrm"]
+
+[[test]]
+name = "tpmrm_real_device"
+required-features = ["tpmrm"]
 
 [lints]
 workspace = true

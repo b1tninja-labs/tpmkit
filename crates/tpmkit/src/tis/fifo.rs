@@ -1,10 +1,10 @@
 //! The FIFO interface (PTP 1.07 6.5.2). Offsets are from Table 30, fields from Tables 31 and 32.
 
-use tpmkit::framing::HEADER_LEN;
-use tpmkit::transport::Transport;
+use crate::framing::HEADER_LEN;
+use crate::transport::Transport;
 
-use crate::error::{Error, Wait};
-use crate::hw::{Clock, Locality, PAGE, Registers, Timeouts, check_command, poll};
+use super::error::{Error, Wait};
+use super::hw::{Clock, Locality, PAGE, Registers, Timeouts, check_command, poll};
 
 const ACCESS: u32 = 0x00;
 const STS: u32 = 0x18;
@@ -27,7 +27,7 @@ const STS_AVAIL: u32 = 1 << 4;
 const STS_EXPECT: u32 = 1 << 3;
 const STS_RETRY: u32 = 1 << 1;
 
-/// Attempts after the first at sending a command or reading a response. The text asks for a retry counter and
+/// Attempts after the first at sending a command or reading a response. The text asks for retries to be counted and
 /// leaves the number to software (PTP 6.5.2.5, `responseRetry`).
 const RETRIES: u32 = 2;
 

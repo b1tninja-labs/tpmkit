@@ -1,12 +1,12 @@
-//! The CRB transport against the constructed model in `common` (not a peer).
+//! The CRB transport against the constructed model in `tis_model` (not a peer).
 
-mod common;
+mod tis_model;
 
 use std::time::Duration;
 
-use common::{BusFault, CANCELLED, FakeCrb, State, TestClock, message, timeouts};
+use tis_model::{BusFault, CANCELLED, FakeCrb, State, TestClock, message, timeouts};
+use tpmkit::tis::{Crb, Error, Locality, Wait};
 use tpmkit::transport::Transport;
-use tpmkit_tis::{Crb, Error, Locality, Wait};
 
 type Outcome = Result<Vec<u8>, Error<BusFault>>;
 
@@ -176,7 +176,7 @@ fn bad_response_sizes_are_errors_and_the_interface_goes_idle() {
 #[test]
 fn an_absent_device_is_told_apart() {
     struct Absent;
-    impl tpmkit_tis::Registers for Absent {
+    impl tpmkit::tis::Registers for Absent {
         type Error = BusFault;
         fn read8(&mut self, _: u32) -> Result<u8, BusFault> {
             Ok(0xFF)

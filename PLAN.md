@@ -48,13 +48,12 @@ In scope, each row of `ROADMAP.md` being the authority on what is built:
   the caller for them, is open decision D4.
 - **A `Transport` trait** in the core: one call that takes a command buffer and returns a response buffer. No
   sockets, files, DLLs or threads in the core.
-- **Transports as separate crates**, one per way to reach a TPM, each depending on the core and never the other way
-  round: `tpmkit-tis` (the platform's memory-mapped interface; whether TIS and CRB are one crate or two, and whether
-  user-space access to them is a goal at all, is open decision D6), `tpmkit-tpmrm` (the Linux resource-managed
-  character device), `tpmkit-tbs` (the Windows TBS service, the only crate that may need `unsafe` or a foreign
-  interface, so it carries its own lint exception, decided when it is built, not now) and `tpmkit-sim` (a simulator's
-  socket). Names were free on crates.io on 2026-12-14 (`projecthub shells names --crates`). **None of these
-  crates exists yet**; the workspace holds one crate, `tpmkit`, which is the core.
+- **Transports as features of the one crate**, one module per way to reach a TPM, each off by default so that the
+  default build does no I/O: `tis` (the platform's memory-mapped interface, FIFO and CRB; `no_std`, decision D6),
+  `tpmrm` (the Linux resource-managed character device) and `sim` (a simulator's socket). A transport that needs
+  `unsafe` is a separate crate instead: the planned `tpmkit-tbs` (the Windows TBS service, a foreign interface),
+  which carries its own lint exception, decided when it is built. Names were free on crates.io on 2026-12-14
+  (`projecthub shells names --crates`). Until the fold, `tis`, `tpmrm` and `sim` were separate crates.
 
 Out of scope (non-goals):
 
@@ -120,10 +119,10 @@ Rungs are the order of work once the sources exist. A rung is not started before
 | 0 | Import the TCG documents; read Part 1 and write the spine into `docs/sources.md`; the first obligation rows with real anchors | the import (owner or `primarysource` session) |
 | 1 | Marshalling primitives and the structures the first commands need; byte-exact round trips | rung 0 |
 | 2 | Command and response framing, handle and name types, response codes; `Transport` trait; an in-memory test transport | rung 1 |
-| 3 | A first read-only command end to end over a transport crate (the simulator, since it needs no hardware) | rungs 2 and `tpmkit-sim` |
+| 3 | A first read-only command end to end over a transport (the simulator, since it needs no hardware) | rungs 2 and `tpmkit::sim` |
 | 4 | Sessions and authorization: password, then HMAC, then policy | rung 2; D4 |
 | 5 | Parameter encryption; key creation, loading, signing; quote | rung 4 |
-| 6 | Real transports: `tpmkit-tpmrm`, `tpmkit-tbs`; `tpmkit-tis` if D6 keeps it | rung 3 |
+| 6 | Real transports: `tpmkit::tpmrm`, `tpmkit-tbs`; `tpmkit::tis` if D6 keeps it | rung 3 |
 
 ## What must not be done
 
@@ -132,7 +131,7 @@ Rungs are the order of work once the sources exist. A rung is not started before
 - Mark a `ROADMAP.md` row `[ok]` without a test that would fail if the behaviour regressed.
 - Claim a conformance result against hardware that was not run. A software simulator passing is not a result about a
   real TPM, and the roadmap rows say which one a test used.
-- Add a transport to the core crate.
+- Turn a transport feature on by default, or put a transport that needs `unsafe` in the core crate.
 
 ## Open decisions
 

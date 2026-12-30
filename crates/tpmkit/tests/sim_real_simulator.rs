@@ -6,7 +6,7 @@
 //! How to run: build and start the simulator yourself (this repository does not fetch, build or run one), then
 //!
 //! ```text
-//! TPMKIT_SIM_ADDR=127.0.0.1:2321 cargo test -p tpmkit-sim --test real_simulator -- --ignored --nocapture
+//! TPMKIT_SIM_ADDR=127.0.0.1:2321 cargo test -p tpmkit --features sim --test sim_real_simulator -- --ignored --nocapture
 //! ```
 //!
 //! `TPMKIT_SIM_ADDR` is the simulator's command port (default 2321); the platform port is taken as one above it.
@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use tpmkit::constants::{CommandCode, StartupType};
 use tpmkit::framing::{FramingLimits, Response, SessionsTag, build_command, parse_response};
+use tpmkit::sim::frame::Signal;
+use tpmkit::sim::{SimConfig, SimTransport};
 use tpmkit::transport::Transport;
-use tpmkit_sim::frame::Signal;
-use tpmkit_sim::{SimConfig, SimTransport};
 
 #[test]
 #[ignore = "needs a running TPM simulator: set TPMKIT_SIM_ADDR (see the module doc)"]

@@ -1,5 +1,8 @@
 //! Row "Core crate holds no I/O": scan the crate's sources and manifest.
 //!
+//! The row is about the default build. The transport modules in [`IO_MODULES`] do I/O and are not scanned; a test holds
+//! each of them behind a feature of its own that is not on by default. `tis` does no I/O and is scanned.
+//!
 //! This is a textual scan, so it catches a path written out, not every route to I/O. The
 //! dependency check is the stronger half: with no dependencies there is no other route.
 
@@ -16,6 +19,9 @@ const FORBIDDEN: &[&str] = &[
     "extern \"",
     "extern {",
 ];
+
+/// Each is a directory of `src` and the name of the feature that alone compiles it.
+const IO_MODULES: &[&str] = &["sim", "tpmrm"];
 
 fn strip_comments(src: &str) -> String {
     src.lines()
@@ -52,11 +58,10 @@ fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 #[test]
 fn sources_use_no_io_paths() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    rs_files(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
+    rs_files(&src, &mut files);
+    files.retain(|f| !IO_MODULES.iter().any(|m| f.starts_with(src.join(m))));
     assert!(files.len() >= 3);
     for f in files {
         let hits = scan(&fs::read_to_string(&f).unwrap());
@@ -93,6 +98,29 @@ fn scanner_sees_the_spellings_it_used_to_miss() {
     assert_ne!(scan("let _ = std :: fs::read(p);").len(), 0);
     assert_ne!(scan("use ::std::fs;").len(), 0);
     assert_eq!(scan("let n = 1; // std::fs in a comment").len(), 0);
+}
+
+#[test]
+fn the_io_modules_are_off_by_default() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lib = fs::read_to_string(root.join("src/lib.rs"))
+        .unwrap()
+        .replace('\r', "");
+    let toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let features: Vec<&str> = toml
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| *l != "[features]")
+        .skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .collect();
+    assert!(features.contains(&"default = [\"std\"]"), "{features:?}");
+    assert!(features.contains(&"std = []"), "{features:?}");
+    for m in IO_MODULES {
+        let gated = format!("#[cfg(feature = \"{m}\")]\npub mod {m};\n");
+        assert!(lib.contains(&gated), "{m} is not behind its feature");
+        assert_eq!(lib.matches(&format!("mod {m};")).count(), 1);
+    }
 }
 
 #[test]

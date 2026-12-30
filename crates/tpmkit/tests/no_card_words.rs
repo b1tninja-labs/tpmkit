@@ -47,9 +47,12 @@ const FORBIDDEN: &[&str] = &[
     "tries remaining",
 ];
 
-/// Allowed uses, each as (file relative to `src`, text of the line). Empty: the core needs none today. A TPM name such as
-/// `pinCount` would be added here with the line that uses it, never by narrowing [`FORBIDDEN`].
-const EXCEPTIONS: &[(&str, &str)] = &[];
+/// Allowed uses, each as (file relative to `src`, text of the line). A TPM name such as `pinCount` would be added here
+/// with the line that uses it, never by narrowing [`FORBIDDEN`].
+///
+/// The one entry is a heading of the `tpmrm` module's documentation: the Linux resource manager's own word for the
+/// room a TPM has for loaded objects and sessions.
+const EXCEPTIONS: &[(&str, &str)] = &[("tpmrm/mod.rs", "//! # Handles and slots")];
 
 /// The words of `text`, lower case: every maximal run of letters and digits, and for a mixed run its parts too, as
 /// a second reading.

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use tpmkit::commands::{CommandLimits, startup};
 use tpmkit::constants::StartupType;
-use tpmkit_sim::frame::Signal;
-use tpmkit_sim::{SimConfig, SimTransport};
+use tpmkit::sim::frame::Signal;
+use tpmkit::sim::{SimConfig, SimTransport};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Ok(addr) = std::env::var("TPMKIT_SIM_ADDR") else {

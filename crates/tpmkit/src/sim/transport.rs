@@ -1,13 +1,14 @@
-//! [`SimTransport`]: the envelope of [`crate::frame`] over two `TcpStream`s.
+//! [`SimTransport`]: the envelope of [`super::frame`] over two `TcpStream`s.
 
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
+use std::vec;
 
-use tpmkit::transport::Transport;
+use crate::transport::Transport;
 
-use crate::frame::{self, FrameError, Signal};
+use super::frame::{self, FrameError, Signal};
 
 /// What the caller decides about a connection. There is no `Default`: every value is the caller's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

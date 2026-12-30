@@ -2,8 +2,8 @@
 //!
 //! # Why it looks like this
 //!
-//! * **Sans-I/O.** The core crate never opens a device, file or socket (`tests/no_io.rs`). A transport
-//!   is a separate crate that implements this trait and owns whatever it talks to.
+//! * **Sans-I/O.** The default build never opens a device, file or socket (`tests/no_io.rs`). A transport
+//!   implements this trait and owns whatever it talks to; those here are features, none on by default.
 //! * **Synchronous.** A TPM serves one command at a time, so an exchange is a plain call. An async
 //!   transport can wrap a blocking one; a blocking one cannot be built honestly on an async trait
 //!   without a runtime, and the core must not choose a runtime.

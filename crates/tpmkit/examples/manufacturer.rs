@@ -5,8 +5,8 @@
 
 use tpmkit::commands::{CommandLimits, get_capability};
 use tpmkit::constants::{Capability, Property};
+use tpmkit::tpmrm::MAX_MESSAGE;
 use tpmkit::transport::Transport;
-use tpmkit_tpmrm::MAX_MESSAGE;
 
 /// One `TPM2_GetCapability`, over any transport.
 fn manufacturer<T: Transport>(transport: &mut T) -> Result<(), Box<dyn std::error::Error>>
@@ -30,7 +30,7 @@ where
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut transport = tpmkit_tpmrm::TpmrmTransport::open()?;
+    let mut transport = tpmkit::tpmrm::TpmrmTransport::open()?;
     manufacturer(&mut transport)?;
     Ok(())
 }

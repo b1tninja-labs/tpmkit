@@ -1,7 +1,7 @@
 //! Against a real `/dev/tpmrm0` (hardware, firmware or virtual TPM). Linux only and `#[ignore]`d.
 //!
 //! ```text
-//! cargo test -p tpmkit-tpmrm --test real_device -- --ignored --nocapture
+//! cargo test -p tpmkit --features tpmrm --test tpmrm_real_device -- --ignored --nocapture
 //! ```
 //!
 //! It sends one read-only command, `TPM2_GetCapability` for the manufacturer property, and needs permission to open
@@ -10,7 +10,7 @@
 
 use tpmkit::commands::{CommandLimits, get_capability};
 use tpmkit::constants::{Capability, Property};
-use tpmkit_tpmrm::{MAX_MESSAGE, TpmrmTransport};
+use tpmkit::tpmrm::{MAX_MESSAGE, TpmrmTransport};
 
 #[test]
 #[ignore = "needs a Linux TPM resource manager device"]

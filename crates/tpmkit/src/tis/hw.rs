@@ -3,9 +3,9 @@
 use core::fmt;
 use core::time::Duration;
 
-use tpmkit::framing::HEADER_LEN;
+use crate::framing::HEADER_LEN;
 
-use crate::error::Error;
+use super::error::Error;
 
 /// Access to the TPM's register space.
 ///
@@ -68,7 +68,7 @@ impl<R: Registers + ?Sized> Registers for &mut R {
 
 /// Monotonic time and a delay.
 ///
-/// Every wait in this crate is bounded by this clock, so a clock that does not advance makes the bounds
+/// Every wait in this module is bounded by this clock, so a clock that does not advance makes the bounds
 /// meaningless.
 pub trait Clock {
     /// Time since any fixed origin. It never goes backwards.
@@ -128,7 +128,7 @@ pub struct Timeouts {
 
 impl Timeouts {
     /// The interface timeouts of PTP 1.07 Table 27 with the caller's command timeout, polling every 100
-    /// microseconds (the poll interval is this crate's choice).
+    /// microseconds (the poll interval is this module's choice).
     #[must_use]
     pub const fn pc_client(command: Duration) -> Self {
         Self {
@@ -147,9 +147,9 @@ pub(crate) const PAGE: u32 = 0x1000;
 /// The interface type in the identifier register, offset 30h in both layouts (PTP 6.4.2, Tables 23 and 24).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterfaceType {
-    /// The FIFO interface is active: use [`crate::Fifo`].
+    /// The FIFO interface is active: use [`super::Fifo`].
     Fifo,
-    /// The CRB interface is active: use [`crate::Crb`].
+    /// The CRB interface is active: use [`super::Crb`].
     Crb,
     /// A CRB in system memory, which needs a platform start method. No transport here drives it.
     RamCrb,

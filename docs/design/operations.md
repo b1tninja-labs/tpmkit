@@ -487,7 +487,7 @@ No owner decision is recorded on these. The code takes the designed choice for O
 (`AfterLost`), takes the caller's `StartParameters` for O6, and ships `KeepLoaded` without `Tpm<T>` for O8.
 
 - **O1.** After a lost exchange, flush the known handles over the same transport, or only report them. A stream
-  transport may hand a late reply to the flush (`tpmkit-sim` poisons itself for this reason; other transports may not).
+  transport may hand a late reply to the flush (`tpmkit::sim` poisons itself for this reason; other transports may not).
 - **O2.** Whether `Transport` should say if a command certainly never left, which would let `lost` report
   `NotAttempted` for that case.
 - **O3.** Keeping `verify_response` poisoning on every TPM error, or exempting codes once a simulator shows the nonce

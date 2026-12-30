@@ -1,11 +1,16 @@
-//! A TPM 2.0 protocol library: command and response marshalling, handles, sessions and authorization; no I/O in the core crate
+//! A TPM 2.0 protocol library: command and response marshalling, handles, sessions and authorization; no I/O unless a transport feature is on
 //!
 //! `no_std` with `alloc` (owner decision D2). Every error type implements `core::error::Error`, with or without the
-//! default `std` feature, which adds nothing at present.
+//! default `std` feature, which by itself adds nothing at present.
+//!
+//! The transports are features, none on by default: `tis` (the FIFO and CRB register interfaces, `no_std`), `tpmrm`
+//! (the Linux resource-managed device) and `sim` (a simulator's TCP sockets). The last two need `std`.
 
 #![no_std]
 
 extern crate alloc;
+#[cfg(any(feature = "sim", feature = "tpmrm"))]
+extern crate std;
 
 pub mod asym_extra;
 pub mod attest;
@@ -33,8 +38,14 @@ pub mod policy_assert;
 pub mod policy_state;
 pub mod secret;
 pub mod session;
+#[cfg(feature = "sim")]
+pub mod sim;
 pub mod structs;
 pub mod symmetric;
+#[cfg(feature = "tis")]
+pub mod tis;
+#[cfg(feature = "tpmrm")]
+pub mod tpmrm;
 pub mod transport;
 pub mod utility;
 

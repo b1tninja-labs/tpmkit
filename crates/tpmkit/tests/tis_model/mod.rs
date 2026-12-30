@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use tpmkit_tis::{Clock, Registers, Timeouts};
+use tpmkit::tis::{Clock, Registers, Timeouts};
 
 /// A clock that moves only when the transport waits.
 #[derive(Default)]

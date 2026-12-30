@@ -1,4 +1,4 @@
-//! A [`tpmkit::transport::Transport`] over the Linux resource-managed TPM character device, `/dev/tpmrm0`.
+//! A [`crate::transport::Transport`] over the Linux resource-managed TPM character device, `/dev/tpmrm0`.
 //!
 //! [`TpmrmTransport`] is generic over [`std::io::Read`] + [`std::io::Write`], so its handling of partial reads and writes is testable
 //! anywhere with a fake. Opening the device itself (`TpmrmTransport::open`) exists on Linux only.
@@ -19,13 +19,13 @@
 //!
 //! # Handles and slots
 //!
-//! Each open file is one resource-manager space with 3 transient-object slots and 3 session slots. Transient handles
+//! Each open file is one resource-manager space with room for 3 transient objects and 3 sessions. Transient handles
 //! seen by the caller are virtual; session handles are the TPM's own. The source shows no translation of a handle
 //! passed as a command *parameter*, which is how `TPM2_FlushContext` takes it, so flushing a transient object is not
-//! known to free its slot (unverified: it has not been run against a device). Dropping the transport closes the file,
-//! which flushes the space's sessions and discards its saved objects; that is the release this crate can rely on.
+//! known to free the room it took (unverified: it has not been run against a device). Dropping the transport closes the file,
+//! which flushes the space's sessions and discards its saved objects; that is the release this module can rely on.
 //!
-//! A result through a fake is a result about this crate's handling, never about a kernel or a TPM.
+//! A result through a fake is a result about this module's handling, never about a kernel or a TPM.
 
 mod transport;
 

@@ -3,7 +3,7 @@
 //! Every authValue here is empty and travels as a password, in the clear. For a non-empty one see `hmac_session.rs`.
 //! **Nothing here has been run against a TPM or a simulator.** It builds against any
 //! [`Transport`]; `main` uses a scripted one with no replies, so it sends one command and reports that it got no
-//! answer. Put `tpmkit_tpmrm::TpmrmTransport` or `tpmkit_sim::SimTransport` there to reach a peer.
+//! answer. Put `tpmkit::tpmrm::TpmrmTransport` or `tpmkit::sim::SimTransport` there to reach a peer.
 
 mod common;
 

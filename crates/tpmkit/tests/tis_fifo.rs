@@ -1,12 +1,12 @@
-//! The FIFO transport against the constructed model in `common` (not a peer).
+//! The FIFO transport against the constructed model in `tis_model` (not a peer).
 
-mod common;
+mod tis_model;
 
 use std::time::Duration;
 
-use common::{BusFault, CANCELLED, FakeFifo, State, TestClock, message, timeouts};
+use tis_model::{BusFault, CANCELLED, FakeFifo, State, TestClock, message, timeouts};
+use tpmkit::tis::{Error, Fifo, InterfaceType, Locality, Wait, interface_type};
 use tpmkit::transport::Transport;
-use tpmkit_tis::{Error, Fifo, InterfaceType, Locality, Wait, interface_type};
 
 type Outcome = Result<Vec<u8>, Error<BusFault>>;
 
@@ -325,6 +325,6 @@ fn a_bus_fault_mid_command_aborts_and_relinquishes() {
 fn the_identifier_register_names_the_interface() {
     let mut device = FakeFifo::replying(reply());
     assert_eq!(interface_type(&mut device), Ok(InterfaceType::Fifo));
-    let mut crb = common::FakeCrb::default();
+    let mut crb = tis_model::FakeCrb::default();
     assert_eq!(interface_type(&mut crb), Ok(InterfaceType::Crb));
 }

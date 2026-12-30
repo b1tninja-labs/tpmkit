@@ -1,11 +1,11 @@
 //! The CRB interface (PTP 1.07 6.5.3). Offsets are from Table 36, fields from Tables 37, 38 and 40 to 44, with
 //! the errata 1.1 reading of Seize (the active locality becomes the seizer's).
 
-use tpmkit::framing::HEADER_LEN;
-use tpmkit::transport::Transport;
+use crate::framing::HEADER_LEN;
+use crate::transport::Transport;
 
-use crate::error::{Error, Wait};
-use crate::hw::{Clock, Locality, PAGE, Registers, Timeouts, check_command, poll};
+use super::error::{Error, Wait};
+use super::hw::{Clock, Locality, PAGE, Registers, Timeouts, check_command, poll};
 
 const LOC_STATE: u32 = 0x00;
 const LOC_CTRL: u32 = 0x08;

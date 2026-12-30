@@ -4,8 +4,8 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 
+use tpmkit::tpmrm::{MAX_MESSAGE, Step, TpmrmError, TpmrmTransport};
 use tpmkit::transport::Transport;
-use tpmkit_tpmrm::{MAX_MESSAGE, Step, TpmrmError, TpmrmTransport};
 
 /// An arbitrary errno: the transport must carry it through, whatever it means.
 const ERRNO: i32 = 12;

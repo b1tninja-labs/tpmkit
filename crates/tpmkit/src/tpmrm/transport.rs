@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use tpmkit::transport::Transport;
+use crate::transport::Transport;
 
 /// The resource-managed device of the first TPM.
 pub const DEVICE_PATH: &str = "/dev/tpmrm0";
@@ -45,7 +45,7 @@ pub enum TpmrmError {
         len: usize,
     },
     /// An I/O error. `os` is the errno when there is one (for example `ENOMEM` when the resource manager has no free
-    /// slot), kept so the caller can tell them apart.
+    /// room), kept so the caller can tell them apart.
     Io {
         /// The call that failed.
         step: Step,
@@ -222,7 +222,7 @@ fn run<D: Read + Write>(
     command: &[u8],
     response: &mut [u8],
 ) -> Result<usize, TpmrmError> {
-    // One call, never `write_all`: see the crate documentation. An interrupted write is not repeated either, since
+    // One call, never `write_all`: see the module documentation. An interrupted write is not repeated either, since
     // whether the driver took the command is not known.
     let written = device.write(command).map_err(|e| map_io(Step::Write, &e))?;
     if written != command.len() {

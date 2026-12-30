@@ -24,7 +24,7 @@
 //!   service answers [`SEND_COMMAND`]. After a signal the server writes a zero acknowledgement; for an unknown
 //!   platform value it writes a one and drops the connection.
 //! * Not stated by either source and not decided here: the valid locality values, the largest input the server
-//!   accepts (a compile-time `MAX_BUFFER` this crate did not read), and whether a server closes cleanly after
+//!   accepts (a compile-time `MAX_BUFFER` this module did not read), and whether a server closes cleanly after
 //!   `TPM_SESSION_END` (20, not built) (the command service returns without writing an acknowledgement).
 //!
 //! The values and layouts are paraphrased; no source text is held here.
@@ -259,6 +259,10 @@ pub fn parse_reply(buf: &[u8], max_response: usize) -> Result<&[u8], FrameError>
 
 #[cfg(test)]
 mod tests {
+    use std::format;
+    use std::vec;
+    use std::vec::Vec;
+
     use super::*;
 
     // Every vector below is CONSTRUCTED by hand from the layout described in the module doc; the header

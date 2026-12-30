@@ -5,24 +5,3 @@ version = 4
 [[package]]
 name = "tpmkit"
 version = "0.1.0"
-
-[[package]]
-name = "tpmkit-sim"
-version = "0.1.0"
-dependencies = [
- "tpmkit",
-]
-
-[[package]]
-name = "tpmkit-tis"
-version = "0.1.0"
-dependencies = [
- "tpmkit",
-]
-
-[[package]]
-name = "tpmkit-tpmrm"
-version = "0.1.0"
-dependencies = [
- "tpmkit",
-]

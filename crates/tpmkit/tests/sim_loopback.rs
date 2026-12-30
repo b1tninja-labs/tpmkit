@@ -1,7 +1,7 @@
 //! `SimTransport` against an in-test TCP server that speaks the documented framing.
 //!
 //! Peer: an in-test loopback server written from the layout in `frame.rs` (the header's own text), decoding the
-//! octets by hand and not through `tpmkit_sim::frame`. It is not a TPM.
+//! octets by hand and not through `tpmkit::sim::frame`. It is not a TPM.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -9,9 +9,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use tpmkit::sim::frame::Signal;
+use tpmkit::sim::{SimConfig, SimError, SimTransport, platform_addr_for};
 use tpmkit::transport::Transport;
-use tpmkit_sim::frame::Signal;
-use tpmkit_sim::{SimConfig, SimError, SimTransport, platform_addr_for};
 
 fn config(max_frame: usize) -> SimConfig {
     SimConfig {
@@ -167,9 +167,9 @@ fn bad_ack_and_oversized_reply_and_oversized_command() {
     let mut buf = [0u8; 16];
     assert!(matches!(
         t.exchange(&[0], &mut buf),
-        Err(SimError::Frame(tpmkit_sim::frame::FrameError::AckNotZero {
-            value: 1
-        }))
+        Err(SimError::Frame(
+            tpmkit::sim::frame::FrameError::AckNotZero { value: 1 }
+        ))
     ));
     assert_eq!(t.exchange(&[0], &mut buf), Err(SimError::Poisoned));
     drop(t);
@@ -187,7 +187,7 @@ fn bad_ack_and_oversized_reply_and_oversized_command() {
     assert!(matches!(
         t.exchange(&[0; 65], &mut buf),
         Err(SimError::Frame(
-            tpmkit_sim::frame::FrameError::CommandTooLong { len: 65, limit: 64 }
+            tpmkit::sim::frame::FrameError::CommandTooLong { len: 65, limit: 64 }
         ))
     ));
     assert_eq!(t.exchange(&[0], &mut buf), Ok(2));
@@ -207,7 +207,7 @@ fn bad_ack_and_oversized_reply_and_oversized_command() {
     assert!(matches!(
         t.exchange(&[0], &mut big),
         Err(SimError::Frame(
-            tpmkit_sim::frame::FrameError::ResponseTooLong {
+            tpmkit::sim::frame::FrameError::ResponseTooLong {
                 declared: 65,
                 limit: 64
             }
@@ -234,7 +234,7 @@ fn peer_closing_mid_reply_is_closed_and_silent_peer_times_out() {
     let mut buf = [0u8; 16];
     assert_eq!(
         t.exchange(&[0], &mut buf),
-        Err(SimError::Closed(tpmkit_sim::Step::Read))
+        Err(SimError::Closed(tpmkit::sim::Step::Read))
     );
     h.join().unwrap();
     drop(t);
@@ -255,7 +255,7 @@ fn peer_closing_mid_reply_is_closed_and_silent_peer_times_out() {
     let mut t = SimTransport::connect(caddr, paddr, cfg).unwrap();
     assert_eq!(
         t.exchange(&[0], &mut buf),
-        Err(SimError::TimedOut(tpmkit_sim::Step::Read))
+        Err(SimError::TimedOut(tpmkit::sim::Step::Read))
     );
     done_tx.send(()).unwrap();
     h.join().unwrap();
@@ -277,7 +277,7 @@ fn zero_timeouts_and_refused_connection() {
     drop(l);
     assert!(matches!(
         SimTransport::connect(a, a, config(8)),
-        Err(SimError::Io(tpmkit_sim::Step::ConnectCommand, _) | SimError::TimedOut(_))
+        Err(SimError::Io(tpmkit::sim::Step::ConnectCommand, _) | SimError::TimedOut(_))
     ));
 }
 
@@ -362,7 +362,7 @@ fn a_timed_out_exchange_poisons_the_transport_instead_of_returning_a_stale_reply
     let mut buf = [0u8; 16];
     assert_eq!(
         t.exchange(b"A", &mut buf),
-        Err(SimError::TimedOut(tpmkit_sim::Step::Read))
+        Err(SimError::TimedOut(tpmkit::sim::Step::Read))
     );
     thread::sleep(Duration::from_millis(500)); // the late reply to A is now waiting on the socket
     assert_eq!(
@@ -393,7 +393,7 @@ fn short_reply_close_and_oversized_declared_reply_poison() {
     let mut buf = [0u8; 16];
     assert_eq!(
         t.exchange(&[0], &mut buf),
-        Err(SimError::Closed(tpmkit_sim::Step::Read))
+        Err(SimError::Closed(tpmkit::sim::Step::Read))
     );
     assert_eq!(t.exchange(&[0], &mut buf), Err(SimError::Poisoned));
     h.join().unwrap();
@@ -411,7 +411,7 @@ fn short_reply_close_and_oversized_declared_reply_poison() {
     assert!(matches!(
         t.exchange(&[0], &mut buf),
         Err(SimError::Frame(
-            tpmkit_sim::frame::FrameError::ResponseTooLong { .. }
+            tpmkit::sim::frame::FrameError::ResponseTooLong { .. }
         ))
     ));
     assert_eq!(t.exchange(&[0], &mut buf), Err(SimError::Poisoned));
@@ -440,7 +440,7 @@ fn a_timed_out_signal_poisons_the_platform_connection() {
     let mut t = SimTransport::connect(caddr, paddr, cfg).unwrap();
     assert_eq!(
         t.power_on(),
-        Err(SimError::TimedOut(tpmkit_sim::Step::Read))
+        Err(SimError::TimedOut(tpmkit::sim::Step::Read))
     );
     thread::sleep(Duration::from_millis(400));
     assert_eq!(t.nv_on(), Err(SimError::Poisoned));
@@ -474,7 +474,7 @@ fn the_timeout_is_per_exchange_not_per_read() {
     let start = std::time::Instant::now();
     assert_eq!(
         t.exchange(&[0], &mut buf),
-        Err(SimError::TimedOut(tpmkit_sim::Step::Read))
+        Err(SimError::TimedOut(tpmkit::sim::Step::Read))
     );
     assert!(
         start.elapsed() < Duration::from_millis(1500),
@@ -506,7 +506,7 @@ fn a_reply_longer_than_it_declares_poisons_instead_of_desynchronising() {
     assert!(matches!(
         t.exchange(&[0], &mut buf),
         Err(SimError::Frame(
-            tpmkit_sim::frame::FrameError::AckNotZero { .. }
+            tpmkit::sim::frame::FrameError::AckNotZero { .. }
         ))
     ));
     assert_eq!(t.exchange(&[0], &mut buf), Err(SimError::Poisoned));
